@@ -1,3 +1,6 @@
+import { CabecalhosRodapesService } from './cabecalhos-rodapes.service';
+import { conteudoCabecalhoRodapeSchema } from './cabecalhos-rodapes.dto';
+import { aplicarConjunto, campoEquivalente } from './aplicar-conjunto';
 import { quorumDoModelo, configuracaoReuniao, validarIntervalo } from './regras-modelo-reuniao';
 import { permissoesAtas } from './sigilo-ata';
 import { contextosDasAtasRestritas, filtroVisibilidadeDocumentos } from './visibilidade-documentos';
@@ -49,7 +52,7 @@ const incluirReuniao = {
 
 @Injectable()
 export class SecretariaCadastrosService {
-  constructor(readonly base: SecretariaBaseService, private readonly storage: PrivateStorageService) {}
+  constructor(readonly base: SecretariaBaseService, private readonly storage: PrivateStorageService, private readonly conjuntos: CabecalhosRodapesService) {}
 
   async admin(tx: Tx, a: AtorSecretaria) {
     if ((await this.base.operador(tx, a)).perfil !== 'ADMINISTRADOR') throw new ForbiddenException('Configuração técnica reservada ao administrador.');
@@ -216,7 +219,7 @@ export class SecretariaCadastrosService {
   listarCampos(a: AtorSecretaria) {
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a);
-      return tx.campo_secretaria.findMany({ where: { igreja_id: a.igreja_id }, orderBy: [{ nome: 'asc' }, { id: 'asc' }] });
+      return tx.campo_secretaria.findMany({ where: { igreja_id: a.igreja_id }, include: { mapeamento: { select: { cadastro: true, propriedade: true, transformacao: true } } }, orderBy: [{ nome: 'asc' }, { id: 'asc' }] });
     });
   }
 
@@ -245,6 +248,11 @@ export class SecretariaCadastrosService {
     const definicoes = Object.fromEntries(campos.map(({ id, nome, tipo, multiplo, origem, mapeamento }) =>
       [id, { ...dto.definicaoCampo.parse({ nome, tipo, multiplo, origem }), mapeamento }]));
     for (const uso of usos) if (!definicoes[uso.campo_id].multiplo && (uso.apresentacao !== 'individual' || uso.indice)) throw new BadRequestException('Apresentação incompatível com o campo.');
+    for (const id of ids) {
+      const anterior = config.definicoes?.[id];
+      if (config.origem_visual && ['reuniao', 'mesa'].includes(definicoes[id].mapeamento?.cadastro ?? '') && config.vinculo_reuniao === 'NAO_PERMITE') throw new BadRequestException('O campo ' + definicoes[id].nome + ' exige vínculo com reunião. Ajuste as regras antes de aplicar.');
+      if (anterior && !campoEquivalente(anterior, definicoes[id])) throw new BadRequestException('Campo incompatível: ' + anterior.nome + '. Confira sua definição antes de salvar.');
+    }
     const publicada = { ...config, definicoes };
     await validarEncadeamento(tx, igreja_id, contexto, modelo, publicada);
     return publicada;
@@ -257,14 +265,19 @@ export class SecretariaCadastrosService {
     if (ids.length && (!c.orgao_id || await tx.cargo_orgao.count({ where: { id: { in: ids }, igreja_id: a.igreja_id, orgao_id: c.orgao_id, ativo: true } }) !== ids.length)) throw new BadRequestException('Cargo exigido inexistente neste contexto.');
   }
 
-  private async salvarImagensModelo(tx: Tx, a: AtorSecretaria, contexto: string, modelo: string, versao: string | null, config: dto.ConfiguracaoModelo, versaoAnterior?: string) {
+  private async salvarImagensModelo(tx: Tx, a: AtorSecretaria, contexto: string, modelo: string, versao: string | null, config: dto.ConfiguracaoModelo, versaoAnterior?: string, autorizadas: string[] = [], somenteValidar = false) {
+    if (config.origem_visual && !somenteValidar) {
+      const recibo = await tx.aplicacao_cabecalho_rodape.findUnique({ where: { modelo_id_aplicacao_id: { modelo_id: modelo, aplicacao_id: config.origem_visual.aplicacao_id } }, include: { versao: { include: { imagens: true } } } });
+      if (!recibo || recibo.igreja_id !== a.igreja_id || recibo.versao_id !== config.origem_visual.versao_id) throw new BadRequestException('Origem visual não registrada neste destino.');
+      autorizadas = recibo.versao.imagens.map(i => i.arquivo_id);
+    }
     const blocos = dto.imagensDaEstrutura(config.estrutura_padrao, config.composicao_padrao);
     const ids = [...new Set(blocos.map(b => b.arquivo_id))];
     const arquivos = await tx.arquivo_privado.findMany({
       where: {
         id: { in: ids }, igreja_id: a.igreja_id, artefatos_documento: { none: {} }, livros_historicos: { none: {} }, registros_livro: { none: {} },
           ...arquivoSemVinculoDeExpedicao,
-        OR: [{ usuario_id: a.sub, anexos_documento: { none: { versao: { documento: { tipo: 'ATA', restrito: true } } } } }, { imagens_modelo_rascunho: { some: { modelo_id: modelo } } }, ...(versaoAnterior ? [{ imagens_modelo: { some: { versao_id: versaoAnterior } } }] : [])],
+        OR: [{ id: { in: autorizadas } }, { usuario_id: a.sub, anexos_documento: { none: { versao: { documento: { tipo: 'ATA', restrito: true } } } } }, { imagens_modelo_rascunho: { some: { modelo_id: modelo } } }, ...(versaoAnterior ? [{ imagens_modelo: { some: { versao_id: versaoAnterior } } }] : [])],
       },
     });
     const tamanho = arquivos.reduce((total, f) => total + f.tamanho * blocos.filter(b => b.arquivo_id === f.id).length, 0);
@@ -275,8 +288,12 @@ export class SecretariaCadastrosService {
       totalPixels += decodificarImagemDocumental(await this.storage.readVerified(arquivo)).pixels * blocos.filter(b => b.arquivo_id === arquivo.id).length;
       if (totalPixels > limitePixelsDocumento) throw new BadRequestException('As imagens do modelo devem somar até 32 megapixels.');
     }
+    if (somenteValidar) return;
     if (!versao) {
-      await tx.imagem_modelo_rascunho.deleteMany({ where: { modelo_id: modelo, arquivo_id: { notIn: ids } } });
+      // Desfazer uma aplicação salva continua possível durante este rascunho.
+      // Publicar elimina o rascunho e seus vínculos auxiliares por cascade.
+      if (!await tx.aplicacao_cabecalho_rodape.count({ where: { modelo_id: modelo, igreja_id: a.igreja_id } }))
+        await tx.imagem_modelo_rascunho.deleteMany({ where: { modelo_id: modelo, arquivo_id: { notIn: ids } } });
       if (ids.length) await tx.imagem_modelo_rascunho.createMany({ skipDuplicates: true, data: ids.map(arquivo_id => ({
         modelo_id: modelo, igreja_id: a.igreja_id, contexto_id: contexto, arquivo_id,
       })) });
@@ -307,6 +324,7 @@ export class SecretariaCadastrosService {
       await this.configurar(tx, a, v.contexto_id, v.configuracao);
       validarAtuacao(v.configuracao.atuacao, await opcoesAtuacao(tx, await this.base.contexto(tx, a, v.contexto_id)), !!v.publicar);
       const m = await tx.modelo_documento.create({ data: { igreja_id: a.igreja_id, contexto_id: v.contexto_id, nome: v.nome } });
+      v.configuracao = await this.registrarOrigemVisual(tx, a, m.contexto_id, m.id, v.configuracao);
       const campos = { igreja_id: a.igreja_id, contexto_id: m.contexto_id, modelo_id: m.id, tipo: v.tipo, finalidade: v.finalidade,
         configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, m.id)) };
       if (v.publicar) {
@@ -318,6 +336,57 @@ export class SecretariaCadastrosService {
       await this.salvarImagensModelo(tx, a, m.contexto_id, m.id, null, v.configuracao);
       return { id: m.id, revisao: 1, estado: 'EM_EDICAO' };
     });
+  }
+
+  async prepararConjunto(a: AtorSecretaria, versaoId: string, entrada: unknown) {
+    const v = dto.validar(z.strictObject({ contexto_id: z.uuid(), modelo_id: z.uuid().optional(), configuracao: dto.configuracaoSchema }), entrada);
+    return this.base.prisma.$transaction(async tx => {
+      await this.exigirGestaoModelo(tx, a, v.contexto_id);
+      let ultima: string | undefined;
+      if (v.modelo_id) {
+        const m = await tx.modelo_documento.findFirst({ where: { id: v.modelo_id, igreja_id: a.igreja_id, contexto_id: v.contexto_id },
+          include: { versoes: { take: 1, orderBy: { numero: 'desc' } } } });
+        if (!m) throw new NotFoundException('Modelo de destino indisponível.');
+        ultima = m.versoes[0]?.id;
+      }
+      if (!v.configuracao.composicao_padrao) throw new BadRequestException('Converta o modelo para o editor de página antes de aplicar.');
+      const fonte = await this.conjuntos.versaoAutorizada(tx, a, versaoId, v.contexto_id, true);
+      const origem = dto.validar(conteudoCabecalhoRodapeSchema, fonte.conteudo);
+      const defs = fonte.definicoes as NonNullable<dto.ConfiguracaoModelo['definicoes']>;
+      const retidos = new Set([...ocorrencias({ ...v.configuracao.composicao_padrao, cabecalho: [], rodape: [] }).map(c => c.campo_id), ...(v.configuracao.obrigatorios_biblioteca ?? [])]);
+      for (const [id, d] of Object.entries(defs)) {
+        const anterior = retidos.has(id) ? v.configuracao.definicoes?.[id] : undefined;
+        if (anterior && !campoEquivalente(anterior, d)) throw new BadRequestException('Campo incompatível no destino: ' + d.nome);
+      }
+      const config: dto.ConfiguracaoModelo = { ...v.configuracao,
+        composicao_padrao: aplicarConjunto(v.configuracao.composicao_padrao, origem),
+        definicoes: { ...v.configuracao.definicoes, ...defs },
+        origem_visual: { aplicacao_id: randomUUID(), versao_id: fonte.id, nome: fonte.nome, numero: fonte.numero } };
+      await this.configurar(tx, a, v.contexto_id, config);
+      const configuracao = await this.publicarCampos(tx, a.igreja_id, config, v.contexto_id, v.modelo_id ?? randomUUID());
+      const imagens = await tx.imagem_cabecalho_rodape_versao.findMany({ where: { versao_id: fonte.id, igreja_id: a.igreja_id } });
+      await this.salvarImagensModelo(tx, a, v.contexto_id, v.modelo_id ?? '', null, configuracao, ultima, imagens.map(i => i.arquivo_id), true);
+      return { configuracao, arquivos: imagens.map(i => i.arquivo_id) };
+    }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
+  }
+
+  private async registrarOrigemVisual(tx: Tx, a: AtorSecretaria, contexto: string, modelo: string, config: dto.ConfiguracaoModelo) {
+    const origem = config.origem_visual;
+    if (!origem) return config;
+    if (!config.composicao_padrao) throw new BadRequestException('A origem visual exige composição de página.');
+    const recibo = await tx.aplicacao_cabecalho_rodape.findUnique({ where: { modelo_id_aplicacao_id: { modelo_id: modelo, aplicacao_id: origem.aplicacao_id } }, include: { versao: true } });
+    if (recibo && (recibo.igreja_id !== a.igreja_id || recibo.versao_id !== origem.versao_id)) throw new BadRequestException('Identidade da aplicação já utilizada.');
+    const fonte = recibo?.versao ?? await this.conjuntos.versaoAutorizada(tx, a, origem.versao_id, contexto, true);
+    if (!recibo) {
+      const usados = new Set(ocorrencias(config.composicao_padrao).map(c => c.campo_id));
+      for (const [id, d] of Object.entries(fonte.definicoes as NonNullable<dto.ConfiguracaoModelo['definicoes']>)) {
+        if (usados.has(id) && (!config.definicoes?.[id] || !campoEquivalente(config.definicoes[id], d)))
+          throw new BadRequestException('Definição da cópia incompatível: ' + d.nome);
+      }
+      await tx.aplicacao_cabecalho_rodape.create({ data: { modelo_id: modelo, aplicacao_id: origem.aplicacao_id, igreja_id: a.igreja_id,
+        contexto_id: contexto, versao_id: fonte.id, contexto_origem_id: fonte.contexto_id } });
+    }
+    return { ...config, origem_visual: { aplicacao_id: origem.aplicacao_id, versao_id: fonte.id, nome: fonte.nome, numero: fonte.numero } };
   }
 
   private async exigirGestaoModelo(tx: Tx, a: AtorSecretaria, contextoId: string) {
@@ -367,6 +436,7 @@ export class SecretariaCadastrosService {
       if (v.configuracao.composicao_padrao && (!base || !dto.validar(dto.configuracaoSchema, base.configuracao).composicao_padrao)) exigirEditorPagina(m.contexto_id);
       await this.configurar(tx, a, m.contexto_id, v.configuracao);
       validarAtuacao(v.configuracao.atuacao, await opcoesAtuacao(tx, await this.base.contexto(tx, a, m.contexto_id)), acao !== 'rascunho');
+      v.configuracao = await this.registrarOrigemVisual(tx, a, m.contexto_id, id, v.configuracao);
       const campos = { tipo: v.tipo, finalidade: v.finalidade, configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, id)) };
       const nome = v.nome ?? m.rascunho?.nome ?? m.nome;
       let versao_id: string | undefined;

@@ -1,4 +1,6 @@
 import { MinhaAssembleiaController, PresidenciaAssembleiaController } from './minha-assembleia.controller';
+import { CabecalhosRodapesController } from './cabecalhos-rodapes.controller';
+import { CabecalhosRodapesService } from './cabecalhos-rodapes.service';
 import { MinhaAssembleiaService } from './minha-assembleia.service';
 import { AcessoAssembleiaService } from './acesso-assembleia.service';
 import { AssembleiasController } from "./assembleias.controller";
@@ -26,5 +28,5 @@ import { ReferenciasAtaController } from './referencias-ata.controller';
 import { ReferenciasAtaService } from './referencias-ata.service';
 import { AtasLegadasService } from './atas-legadas.service';
 
-@Module({ imports: [PrivateStorageModule], controllers: [MinhaAssembleiaController, PresidenciaAssembleiaController, AssembleiasController, PerfilController, ReferenciasAtaController, SecretariaController, LivrosController, AssinaturasController, PortalAssinaturasController], providers: [MinhaAssembleiaService, AcessoAssembleiaService, AssembleiasService, AtuacaoModeloService, ReferenciasAtaService, SecretariaGuard, SecretariaBaseService, SecretariaCadastrosService, DocumentosService, AtasLegadasService, ComposicaoService, AssinaturasService, ExpedicaoArquivos, AtuacaoService, RascunhosService, LivrosService, ExpedicaoWorkerService], exports: [AtuacaoModeloService, ComposicaoService, SecretariaBaseService, RascunhosService, LivrosService, ExpedicaoWorkerService] })
+@Module({ imports: [PrivateStorageModule], controllers: [CabecalhosRodapesController, MinhaAssembleiaController, PresidenciaAssembleiaController, AssembleiasController, PerfilController, ReferenciasAtaController, SecretariaController, LivrosController, AssinaturasController, PortalAssinaturasController], providers: [CabecalhosRodapesService, MinhaAssembleiaService, AcessoAssembleiaService, AssembleiasService, AtuacaoModeloService, ReferenciasAtaService, SecretariaGuard, SecretariaBaseService, SecretariaCadastrosService, DocumentosService, AtasLegadasService, ComposicaoService, AssinaturasService, ExpedicaoArquivos, AtuacaoService, RascunhosService, LivrosService, ExpedicaoWorkerService], exports: [AtuacaoModeloService, ComposicaoService, SecretariaBaseService, RascunhosService, LivrosService, ExpedicaoWorkerService] })
 export class SecretariaModule {}

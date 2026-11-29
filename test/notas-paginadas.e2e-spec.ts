@@ -56,6 +56,20 @@ describe('saída paginada de notas pela renderização documental', () => {
     expect(folhas[1]).toContain('Deliberação');
     expect(folhas[1]).toContain('1. Nota da tabela.');
   });
+  it.each([1, 2])('respeita quebra antes de linha com sobrescrito acima do limite (v%i)', async formato => {
+    const f = fonte(1, 'Nota após a quebra.');
+    const c = f.conteudo.composicao!;
+    if (c.versao_formato !== 1) throw new Error('A prova começa no formato original.');
+    c.corpo = [c.corpo[0], { tipo: 'quebra' }, c.corpo[1]];
+    if (formato === 2) f.conteudo.composicao = paginaTextoSchema.parse({ ...c, versao_formato: 2,
+      pagina: { ...c.pagina, altura_minima_cm: { cabecalho: 2.5, rodape: 1.5 } } });
+    const folhas = porPagina(await gerarPdf(f));
+    expect(folhas).toHaveLength(2);
+    expect(folhas[0]).not.toContain('Deliberação');
+    expect(folhas[0]).not.toContain('Nota após');
+    expect(folhas[1]).toContain('Deliberação');
+    expect(folhas[1]).toContain('1. Nota após a quebra.');
+  }, 60000);
   it('move a nota com a palavra após expansão da pauta e conserva cabeçalho e rodapé', async () => {
     for (const quantidade of [2, 60]) {
       const paginas = porPagina(await gerarPdf(fonte(quantidade, 'Fonte do edital.')));

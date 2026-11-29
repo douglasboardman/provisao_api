@@ -48,7 +48,9 @@ export const atuacaoModeloSchema = z.strictObject({
   criar: listaPapeis, preparar: listaPapeis, assinar: listaPapeis,
   substituicao_assinatura: z.strictObject({ titular: z.uuid(), substituto: z.uuid() }).optional(),
 });
+export const origemVisualSchema = z.strictObject({ aplicacao_id: z.uuid(), versao_id: z.uuid(), nome: z.string().max(255).optional(), numero: z.number().int().positive().optional() });
 export const configuracaoSchema = z.object({
+  origem_visual: origemVisualSchema.optional(),
   atuacao: atuacaoModeloSchema.optional(), vinculo_reuniao: politica.optional(),
   perfil: codigo, contexto: z.enum(['ORGAO', 'ASSEMBLEIA_GERAL']),
   tipos_orgao: z.array(z.enum(['CONSELHO', 'JUNTA', 'UNIDADE_MINISTERIAL', 'SOCIEDADE_INTERNA'])).max(4).default([]),
@@ -59,7 +61,7 @@ export const configuracaoSchema = z.object({
   cargos_obrigatorios: z.array(z.uuid()).max(30),
   tipos_campos: z.record(codigo, tipoCampo).refine(v => Object.keys(v).length <= 50, 'Até 50 campos tipados.').optional(),
   antecedentes: z.array(regraAntecedente).max(30).optional(),
-  definicoes: z.record(z.uuid(), definicaoCampo.extend({ mapeamento: z.strictObject({ cadastro: z.string(), propriedade: z.string(), transformacao: z.string().nullable() }).optional() })).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
+  definicoes: z.record(z.uuid(), definicaoCampo.extend({ mapeamento: z.strictObject({ cadastro: z.string(), propriedade: z.string(), transformacao: z.string().nullable() }).nullable().optional() })).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
   estrutura_padrao: estruturaSchema.optional(), composicao_padrao: paginaTextoSchema.optional(),
 }).strict().refine(v => !(v.estrutura_padrao && v.composicao_padrao), 'Escolha uma estrutura para o modelo.');
 const modelo = { tipo: z.enum(['ATA', 'OUTRO']), finalidade: codigo, configuracao: configuracaoSchema };

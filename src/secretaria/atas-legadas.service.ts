@@ -40,6 +40,7 @@ export class AtasLegadasService {
         usuario_id: a.sub,
         anexos_documento: { none: {} },
         imagens_modelo: { none: {} }, imagens_modelo_rascunho: { none: {} },
+        imagens_cabecalho_rodape: { none: {} }, imagens_cabecalho_rodape_rascunho: { none: {} },
         artefatos_documento: { none: {} },
         livros_historicos: { none: {} },
         registros_livro: { none: {} },

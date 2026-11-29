@@ -14,20 +14,22 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   const caixa = corpo.getBoundingClientRect()
   const escala = caixa.width / parseFloat(getComputedStyle(corpo).width) || 1
   const alturaCorpo = caixa.height / escala
-  type Linha = { topo: number; base: number; ids: string[] }
+  type Linha = { topo: number; base: number; ids: string[]; grupo: number }
   const retangulos: Linha[] = []
+  let grupo = 0
   function incluir(rect: DOMRect, id?: string) {
     if (rect.height <= 0) return
-    retangulos.push({ topo: (rect.top - caixa.top) / escala, base: (rect.bottom - caixa.top) / escala, ids: id ? [id] : [] })
+    retangulos.push({ topo: (rect.top - caixa.top) / escala, base: (rect.bottom - caixa.top) / escala, ids: id ? [id] : [], grupo })
   }
   const walker = document.createTreeWalker(corpo, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
-  const quebras: number[] = []
   const range = document.createRange()
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (fluxoImagens && n.parentElement?.closest('.imagem-caixa')) continue
     if (n instanceof HTMLElement) {
       if (fluxoImagens && n.matches('.imagem-na-linha,.imagem-marca')) incluir(n.getBoundingClientRect())
-      if (n.classList.contains('quebra')) quebras.push((n.getBoundingClientRect().bottom - caixa.top) / escala)
+      // A quebra segue a ordem do documento. Sobrescritos e fontes com
+      // ascendentes altos podem começar visualmente antes de sua posição Y.
+      if (n.classList.contains('quebra')) { grupo++; continue }
       if (n.dataset.nota || n.tagName === 'IMG' || n.tagName === 'BR' || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
     } else if (!n.parentElement?.closest('[data-nota]')) {
       range.selectNodeContents(n)
@@ -35,11 +37,11 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
     }
   }
   // Marcas com fontes distintas e o sobrescrito podem ter caixas distintas na mesma linha.
-  retangulos.sort((a, b) => a.topo - b.topo || b.base - a.base)
+  retangulos.sort((a, b) => a.grupo - b.grupo || a.topo - b.topo || b.base - a.base)
   const linhas: Linha[] = []
   for (const item of retangulos) {
     const ultima = linhas[linhas.length - 1]
-    if (ultima && item.topo < ultima.base - 1) {
+    if (ultima && item.grupo === ultima.grupo && item.topo < ultima.base - 1) {
       ultima.base = Math.max(ultima.base, item.base)
       ultima.ids.push(...item.ids)
     } else linhas.push(item)
@@ -96,8 +98,7 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   }
   for (let i = 0; i < linhas.length; i++) {
     const linha = linhas[i]
-    while (quebras.length && quebras[0] <= linha.topo + 0.01) {
-      quebras.shift()
+    if (i > 0 && linha.grupo !== linhas[i - 1].grupo) {
       if (fim > inicio || ocupado) virar()
     }
     const limite = i + 1 < linhas.length ? (linha.base + linhas[i+1].topo) / 2 : alturaCorpo

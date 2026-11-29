@@ -343,6 +343,9 @@ model cat_receita {
 }
 
 model usuarios {
+  modelos_visuais_criados modelo_cabecalho_rodape[] @relation("CriadorModeloVisual")
+  versoes_visuais_criadas modelo_cabecalho_rodape_versao[] @relation("AutorVersaoVisual")
+  rascunhos_visuais_editados modelo_cabecalho_rodape_rascunho[] @relation("EditorRascunhoVisual")
   propostas_configuracao proposta_versao_orgao[]
   conta_atuacao Boolean @default(false)
   geracao_vinculo Int @default(0)
@@ -484,6 +487,8 @@ model mfa_recuperacao_pendente {
 }
 
 model arquivo_privado {
+  imagens_cabecalho_rodape imagem_cabecalho_rodape_versao[]
+  imagens_cabecalho_rodape_rascunho imagem_cabecalho_rodape_rascunho[]
   vias_coleta expedicao_documento[] @relation("ViaColeta")
   finais_documento expedicao_documento[] @relation("FinalDocumento")
   faces_livro expedicao_documento[] @relation("FacesLivro")
@@ -1630,6 +1635,8 @@ enum documento_estado {
   LEGADA_CONFERIDA
 }
 model contexto_secretaria {
+  modelos_visuais modelo_cabecalho_rodape[]
+  modelos_visuais_compartilhados compartilhamento_cabecalho_rodape[]
   modelos_reuniao modelo_reuniao[]
   id String @id @default(uuid())
   igreja_id String
@@ -1673,6 +1680,7 @@ model competencia_secretaria {
   @@index([igreja_id, contexto_id, usuario_id])
 }
 model modelo_documento {
+  aplicacoes_visuais aplicacao_cabecalho_rodape[]
   id String @id @default(uuid())
   igreja_id String
   contexto_id String
@@ -2572,4 +2580,100 @@ model modelo_reuniao {
   revisao Int @default(1)
   contexto contexto_secretaria @relation(fields: [contexto_id, igreja_id], references: [id, igreja_id], onDelete: Cascade)
   @@unique([contexto_id, finalidade])
+}
+
+// Identidade visual reutilizável: versões publicadas e imagens são imutáveis no banco.
+model modelo_cabecalho_rodape {
+  id String @id @default(uuid())
+  igreja_id String
+  contexto_id String
+  nome String @db.VarChar(255)
+  descricao String @default("") @db.VarChar(1000)
+  revisao Int @default(1)
+  arquivado Boolean @default(false)
+  criado_por_id String
+  criado_em DateTime @default(now())
+  contexto contexto_secretaria @relation(fields: [contexto_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
+  criado_por usuarios @relation("CriadorModeloVisual", fields: [criado_por_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
+  rascunho modelo_cabecalho_rodape_rascunho?
+  versoes modelo_cabecalho_rodape_versao[]
+  compartilhamentos compartilhamento_cabecalho_rodape[]
+  @@unique([id, igreja_id, contexto_id], map: "modelo_cr_id_igreja_contexto_key")
+  @@index([igreja_id, contexto_id, arquivado], map: "modelo_cr_contexto_idx")
+}
+model modelo_cabecalho_rodape_rascunho {
+  modelo_id String @id
+  igreja_id String
+  contexto_id String
+  nome String @db.VarChar(255)
+  descricao String @db.VarChar(1000)
+  conteudo Json
+  definicoes Json
+  editado_por_id String
+  atualizado_em DateTime @updatedAt
+  modelo modelo_cabecalho_rodape @relation(fields: [modelo_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "rascunho_cr_modelo_fkey")
+  editado_por usuarios @relation("EditorRascunhoVisual", fields: [editado_por_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "rascunho_cr_autor_fkey")
+  imagens imagem_cabecalho_rodape_rascunho[]
+  @@unique([modelo_id, igreja_id, contexto_id], map: "rascunho_cr_igreja_contexto_key")
+}
+model modelo_cabecalho_rodape_versao {
+  aplicacoes aplicacao_cabecalho_rodape[]
+  id String @id @default(uuid())
+  modelo_id String
+  igreja_id String
+  contexto_id String
+  numero Int
+  nome String @db.VarChar(255)
+  descricao String @db.VarChar(1000)
+  conteudo Json
+  definicoes Json
+  criado_por_id String
+  criado_em DateTime @default(now())
+  modelo modelo_cabecalho_rodape @relation(fields: [modelo_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "versao_cr_modelo_fkey")
+  criado_por usuarios @relation("AutorVersaoVisual", fields: [criado_por_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "versao_cr_autor_fkey")
+  imagens imagem_cabecalho_rodape_versao[]
+  @@unique([id, igreja_id, contexto_id], map: "versao_cr_igreja_contexto_key")
+  @@unique([modelo_id, numero], map: "versao_cr_numero_key")
+}
+model compartilhamento_cabecalho_rodape {
+  modelo_id String
+  igreja_id String
+  contexto_origem_id String
+  contexto_id String
+  modelo modelo_cabecalho_rodape @relation(fields: [modelo_id, igreja_id, contexto_origem_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "compartilhamento_cr_modelo_fkey")
+  contexto contexto_secretaria @relation(fields: [contexto_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "compartilhamento_cr_contexto_fkey")
+  @@id([modelo_id, contexto_id])
+  @@index([igreja_id, contexto_id], map: "compartilhamento_cr_destino_idx")
+}
+model imagem_cabecalho_rodape_rascunho {
+  modelo_id String
+  igreja_id String
+  contexto_id String
+  arquivo_id String
+  rascunho modelo_cabecalho_rodape_rascunho @relation(fields: [modelo_id, igreja_id, contexto_id], references: [modelo_id, igreja_id, contexto_id], onDelete: Cascade, onUpdate: Restrict, map: "imagem_cr_rascunho_fkey")
+  arquivo arquivo_privado @relation(fields: [arquivo_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "imagem_cr_rascunho_arquivo_fkey")
+  @@id([modelo_id, arquivo_id])
+}
+model imagem_cabecalho_rodape_versao {
+  versao_id String
+  igreja_id String
+  contexto_id String
+  arquivo_id String
+  versao modelo_cabecalho_rodape_versao @relation(fields: [versao_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "imagem_cr_versao_fkey")
+  arquivo arquivo_privado @relation(fields: [arquivo_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "imagem_cr_versao_arquivo_fkey")
+  @@id([versao_id, arquivo_id])
+}
+
+// Recibo de uma cópia já salva no destino. Não sincroniza conteúdo com a origem.
+model aplicacao_cabecalho_rodape {
+  modelo_id String
+  aplicacao_id String
+  igreja_id String
+  contexto_id String
+  versao_id String
+  contexto_origem_id String
+  criado_em DateTime @default(now())
+  modelo modelo_documento @relation(fields: [modelo_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "aplicacao_cr_modelo_fkey")
+  versao modelo_cabecalho_rodape_versao @relation(fields: [versao_id, igreja_id, contexto_origem_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "aplicacao_cr_versao_fkey")
+  @@id([modelo_id, aplicacao_id])
 }
