@@ -15,7 +15,7 @@ integration('Base de autorização por conta e por igreja', () => {
   const antes = new Date('2020-01-01');
   const cookie = new Map<string,string>();
   let admin: string, revisor: string, comum: string, alternativa: string, auditor: string, outroAdmin: string, mesmaPessoaAdmin: string;
-  let pessoa: string, modelo: string, presidencia: string;
+  let pessoa: string, modelo: string, presidencia: string, contextoConselho: string;
   const http = (id: string, verbo: 'get' | 'post' | 'patch', rota: string) => request(app.getHttpServer())[verbo](rota)
     .set('Cookie', cookie.get(id)!).set('Origin','http://localhost:3001').set('X-Provisao-Request','1');
   const me = async (id: string) => (await http(id,'get','/autorizacao/me').expect(200)).body;
@@ -51,6 +51,7 @@ integration('Base de autorização por conta e por igreja', () => {
     await db.vinculo_pastoral.create({ data: { igreja_id: igreja, oficial_id: pastor.id, modalidade: 'Pastor', concilio: 'Concílio', ato: 'Posse', evidencia: fundamento, data_inicio: antes, exercicio_institucional: true } });
     presidencia = (await db.presidencia_conselho.create({ data: { igreja_id: igreja, oficial_id: pastor.id, inicio: antes, registrado_por: admin, evidencia: fundamento } })).id;
     const conselho = await db.contexto_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, orgao: { tipo: 'CONSELHO' } } });
+    contextoConselho = conselho.id;
     modelo = (await db.modelo_documento.create({ data: { igreja_id: igreja, contexto_id: conselho.id, nome: 'Modelo de ensaio' } })).id;
     await db.modelo_documento_versao.create({ data: { modelo_id: modelo, contexto_id: conselho.id, igreja_id: igreja, tipo: 'OUTRO', finalidade: 'CARTA', numero: 1,
       configuracao: { perfil: 'CARTA', contexto: 'ORGAO', motivador: 'OPCIONAL', resolucoes: 'OPCIONAL', campos_obrigatorios: [], papeis_obrigatorios: [], cargos_obrigatorios: [],
@@ -125,18 +126,30 @@ integration('Base de autorização por conta e por igreja', () => {
     }
   });
 
-  it('exige revisão independente da presidência e transfere os poderes entre sessões abertas', async () => {
+  it('permite que um administrador encaminhe e confira a presidência e transfere os poderes entre sessões abertas', async () => {
     const conferir = (id: string, etapa: string) => http(id,'post','/autorizacao/presidencias/'+presidencia+'/'+etapa).send({ fundamento });
     const comparar = async (id: string) => (await http(admin,'get','/autorizacao/contas/'+id+'/modelos/'+modelo).expect(200)).body[0];
     await atuar(comum, null).expect(201);
-    await conferir(admin,'encaminhar').expect(201);
-    expect((await comparar(comum)).proposta).toMatchObject({ permite: false, motivo: 'PRESIDENCIA_SEM_CONFERENCIA' });
+    const reunioes = '/secretaria/reunioes?contexto=' + contextoConselho;
+    await http(comum, 'get', reunioes).expect(404);
     await conferir(admin,'conferir').expect(403);
+    await conferir(mesmaPessoaAdmin,'encaminhar').expect(403);
+    await conferir(outroAdmin,'encaminhar').expect(404);
+    const { body: encaminhamento } = await conferir(admin,'encaminhar').expect(201);
+    expect((await comparar(comum)).proposta).toMatchObject({ permite: false, motivo: 'PRESIDENCIA_SEM_CONFERENCIA' });
     await conferir(mesmaPessoaAdmin,'conferir').expect(403);
-    await conferir(revisor,'conferir').expect(403);
-    await conceder(revisor, 'PRESIDENCIA_CONFERIR').expect(201);
-    await conferir(revisor,'conferir').expect(201);
-    expect(await comparar(comum)).toMatchObject({ legado: false, proposta: { permite: true, origem: presidencia } });
+    await conferir(auditor,'conferir').expect(403);
+    await conferir(outroAdmin,'conferir').expect(404);
+    const { body: conferencia } = await conferir(admin,'conferir').expect(201);
+    await conferir(admin,'conferir').expect(409);
+    expect(await db.evento_autorizacao.findUnique({ where: { id: conferencia.id } })).toMatchObject({
+      acao: 'PRESIDENCIA_CONFERIDA', operador_id: admin, recurso_id: presidencia, pessoa_id: pessoa,
+      dados: expect.objectContaining({ encaminhamento_id: encaminhamento.id }),
+    });
+    expect(await comparar(comum)).toMatchObject({ proposta: { permite: true, origem: presidencia } });
+    const { body: contextos } = await http(comum, 'get', '/secretaria/contextos').expect(200);
+    expect(contextos).toContainEqual(expect.objectContaining({ id: contextoConselho, pode_preparar: true, pode_agendar: true }));
+    await http(comum, 'get', reunioes).expect(200);
     expect((await me(comum)).cargos_propostos).toContainEqual(expect.objectContaining({ cargo: 'Presidente do Conselho', origem_id: presidencia }));
     expect((await me(alternativa)).cargos_propostos).toEqual([]);
     await atuar(alternativa, comum).expect(201);

@@ -24,7 +24,7 @@ export const gruposServico = {
   orgaos: { view: 'ORGAOS_CONSULTAR', create: 'ORGAOS_CONFIGURAR', edit: 'ORGAOS_CONFIGURAR' },
 } as const;
 
-export const servicosInstitucionais = ['PRESIDENCIA_CONFERIR', 'MANDATOS_REGISTRAR', 'CARGOS_REGISTRAR'] as const;
+export const servicosInstitucionais = ['MANDATOS_REGISTRAR', 'CARGOS_REGISTRAR'] as const;
 export const servicosDeHistorico = [
   'HISTORICO_MEMBRESIA_CONSULTAR', 'HISTORICO_MEMBRESIA_RETIFICAR',
   'HISTORICO_OFICIAIS_CONSULTAR', 'HISTORICO_OFICIAIS_REGISTRAR',
@@ -49,7 +49,6 @@ const areasDosModulos: Record<ModuloServico, AreaServico> = {
 const areasComplementares: Record<ServicoComplementar, AreaServico> = {
   HISTORICO_MEMBRESIA_CONSULTAR: 'pessoas-membresia',
   HISTORICO_MEMBRESIA_RETIFICAR: 'pessoas-membresia',
-  PRESIDENCIA_CONFERIR: 'institucional',
   MANDATOS_REGISTRAR: 'institucional',
   CARGOS_REGISTRAR: 'institucional',
   VINCULOS_DOCUMENTAIS_CONSULTAR: 'institucional',

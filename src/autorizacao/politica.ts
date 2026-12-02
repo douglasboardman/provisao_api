@@ -32,12 +32,11 @@ export async function contaDaSessao(tx: Tx, a: Ator) {
 
 
 export function compativel(perfil: usuarios_perfil, acao: Servico) {
-  if (acao === 'PRESIDENCIA_CONFERIR') return perfil === 'ADMINISTRADOR';
   return perfil !== 'AUDITOR' || servicosDeConsulta.has(acao);
 }
 
 function registroAdministrativo(conta: Conta, acao: Servico) {
-  if (!conta.ativo || conta.perfil !== 'ADMINISTRADOR' || acao === 'PRESIDENCIA_CONFERIR') return;
+  if (!conta.ativo || conta.perfil !== 'ADMINISTRADOR') return;
   if (['MANDATOS_REGISTRAR', 'CARGOS_REGISTRAR'].includes(acao) && !conta.pessoa_id) return;
   return { permite: true, motivo: 'ADMINISTRACAO' };
 }

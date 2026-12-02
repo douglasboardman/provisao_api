@@ -14,7 +14,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
 import { hojeDaIgreja } from '../orgaos/relogio-igreja';
 import { ComposicaoService } from '../orgaos/composicao.service';
-import { Ator, contaDaSessao, camposConta, compativel, Conta, decisaoAtribuicoes, decidirAcaoModelo, decidirServico, fundamento, papeisDaConta, servicos, Tx } from './politica';
+import { Ator, contaDaSessao, camposConta, compativel, Conta, decisaoAtribuicoes, decidirAcaoModelo, fundamento, papeisDaConta, servicos, Tx } from './politica';
 import { filtrarAtribuicoesDeModelos } from './validade-modelo';
 
 const escolha = z.strictObject({ pessoa_id: z.uuid(), conta_id: z.uuid().nullable(), anterior_id: z.uuid().nullable(), fundamento: fundamento.optional() });
@@ -251,8 +251,6 @@ export class ContasAutorizacaoService {
     const v = validar(justificativa, body);
     return transacaoSerializavel(this.db, async tx => {
       const u = await this.administrador(tx, a);
-      const autoridade = confirmar ? await decidirServico(tx, u, 'PRESIDENCIA_CONFERIR') : null;
-      if (autoridade && !autoridade.permite) throw new ForbiddenException('A conferência exige atribuição vigente de revisor.');
       const dia = await hojeDaIgreja(tx, u.igreja_id), data = new Date(dia);
       const p = await tx.presidencia_conselho.findFirst({ where: { id, igreja_id: u.igreja_id, inicio: { lte: data },
         OR: [{ fim: null }, { fim: { gt: data } }] }, include: { oficial: { select: { pessoa_id: true } } } });
@@ -265,11 +263,11 @@ export class ContasAutorizacaoService {
       const eventos = await tx.evento_autorizacao.findMany({ where: { igreja_id: u.igreja_id, recurso_id: id,
         acao: { in: ['PRESIDENCIA_ENCAMINHADA','PRESIDENCIA_CONFERIDA'] } } });
       const pedido = eventos.find(e => e.acao === 'PRESIDENCIA_ENCAMINHADA');
-      if (confirmar && (!pedido || pedido.operador_id === u.id || pedido.operador_pessoa_id === u.pessoa_id || pedido.pessoa_id !== pessoa))
-        throw new ForbiddenException('A conferência exige encaminhamento de outra pessoa identificada.');
+      if (confirmar && pedido?.pessoa_id !== pessoa)
+        throw new ForbiddenException('Encaminhe a comprovação desta presidência antes de conferi-la.');
       const acao = confirmar ? 'PRESIDENCIA_CONFERIDA' : 'PRESIDENCIA_ENCAMINHADA';
       if (eventos.some(e => e.acao === acao)) throw new ConflictException('Esta etapa já foi registrada.');
-      const e = await this.evento(tx, u, acao, id, v.fundamento, pessoa, null, { oficial_id: p.oficial_id, encaminhamento_id: pedido?.id ?? null, atribuicao_revisor_id: autoridade?.origem ?? null });
+      const e = await this.evento(tx, u, acao, id, v.fundamento, pessoa, null, { oficial_id: p.oficial_id, encaminhamento_id: pedido?.id ?? null });
       return { id: e.id };
     }).catch(conflitoConcorrente);
   }
