@@ -666,7 +666,7 @@ export class SecretariaCadastrosService {
   private async exigirAgendamento(tx: Tx, a: AtorSecretaria, contexto: string) {
     const u = await this.base.operador(tx, a);
     if (!await this.base.atuacao.podeAgendar(tx, await this.base.contexto(tx, a, contexto), u.pessoa_id))
-      throw new ForbiddenException('O agendamento exige a presidência ou um cargo autorizado a emitir a convocação.');
+      throw new ForbiddenException('O agendamento exige a presidência ou vice-presidência em exercício no órgão. Na Assembleia, aplicam-se também os cargos autorizados a convocar.');
   }
 
   async primeirasConvocacoes(a: AtorSecretaria, contexto: string, modelo: string) {

@@ -20,7 +20,7 @@ export const fontesDaMovimentacao = {
 
 type EventoComFontes = Prisma.eventos_membresiaGetPayload<{ include: typeof fontesDaMovimentacao }>;
 
-export function temFundamentoDocumental(evento: EventoComFontes) {
+export function temFundamentoDocumental(evento: Pick<EventoComFontes, 'referencia_documental' | 'referencias_ata' | 'insercao_retroativa'>) {
   if (evento.referencia_documental?.trim() || evento.insercao_retroativa?.evidencia.trim()) return true;
   const vinculo = evento.referencias_ata[0];
   const externa = vinculo?.referencia_externa;

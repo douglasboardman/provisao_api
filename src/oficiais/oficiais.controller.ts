@@ -1,3 +1,4 @@
+import { mandatosVigentes } from './mandatos-vigentes';
 import { estadoDaLiberacao, RotaLegadaDe } from '../autorizacao/liberacao-servico';
 import { ContaComum, ServicoDaRota, ServicoEmContexto, contaDaSessao, decidirServico } from '../autorizacao/politica';
 import { servicosDeConsulta, servicosDeHistorico } from '../autorizacao/catalogo-servicos';
@@ -52,14 +53,7 @@ export class OficiaisController {
   quadro(@Request() req, @Query('data') referencia: string) {
     const data = new Date(referencia + 'T00:00:00Z');
     if (!Number.isFinite(data.getTime()) || data.toISOString().slice(0, 10) !== referencia) throw new BadRequestException('Data inválida.');
-    return this.prisma.mandato_oficial.findMany({
-      where: { igreja_id: req.user.igreja_id, data_posse: { lte: data }, OR: [
-        { termino_efetivo: { gte: data } }, { termino_efetivo: null, termino_previsto: { gte: data } },
-      ] },
-      select: { id: true, data_posse: true, termino_previsto: true, termino_efetivo: true,
-        oficial: { select: { tipo: true, pessoa: { select: { nome_completo: true } } } } },
-      orderBy: [{ termino_previsto: 'asc' }, { id: 'asc' }],
-    });
+    return mandatosVigentes(this.prisma, req.user.igreja_id, data);
   }
 
   @ServicoDaRota('OFICIAIS_CONSULTAR')

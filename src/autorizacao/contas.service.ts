@@ -1,3 +1,4 @@
+import { consultarDashboard } from './dashboard';
 import { permissoesAtas } from '../secretaria/sigilo-ata';
 import { codigosServico, gruposServico, rotulosServico, Servico } from './catalogo-servicos';
 import { RotasServicosService } from './rotas-servicos.service';
@@ -160,24 +161,40 @@ export class ContasAutorizacaoService {
     }, { isolationLevel: 'RepeatableRead' });
   }
 
+  private async servicosEPerfis(tx: Tx, u: Conta) {
+    const agora = new Date();
+    const configuracoes = await tx.liberacao_servico.findMany({ where: { igreja_id: u.igreja_id }, select: { acao: true, estado: true } });
+    const modos = new Map(configuracoes.map(c => [c.acao, c.estado]));
+    const registros = await tx.atribuicao_servico.findMany({ where: { igreja_id: u.igreja_id, usuario_id: u.id,
+      geracao_vinculo: u.geracao_vinculo, revogado_em: null } });
+    const vigentes = registros.filter(r => r.inicio <= agora && (!r.fim || r.fim > agora) &&
+      servicos.safeParse(r.acao).success && compativel(u.perfil, r.acao as Servico));
+    const efetivas = await filtrarAtribuicoesDeModelos(tx, u, vigentes, agora);
+    const ativos = new Set(codigosServico.filter(acao => modos.get(acao) !== 'PAUSADO' &&
+      decisaoAtribuicoes(u, acao, efetivas.filter(r => r.acao === acao), agora).permite));
+    const concessoes = [...new Set(efetivas.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
+    const perfis = concessoes.length ? await tx.modelo_atribuicoes.findMany({
+      where: { igreja_id: u.igreja_id, concessoes: { some: { id: { in: concessoes } } } },
+      select: { nome: true, dashboard: true }, orderBy: { nome_normalizado: 'asc' },
+    }) : [];
+    // Em mais de um perfil vigente, o primeiro especializado em ordem de nome define a página inicial.
+    const modelo = perfis.find(p => p.dashboard !== 'padrao')?.dashboard ?? 'padrao';
+    return { ativos, perfis, modelo };
+  }
+
+  dashboard(a: Ator) {
+    return this.db.$transaction(async tx => {
+      const conta = await contaDaSessao(tx, a);
+      const { ativos, modelo } = await this.servicosEPerfis(tx, conta);
+      const dia = await hojeDaIgreja(tx, conta.igreja_id);
+      return consultarDashboard(tx, conta, a, modelo, ativos, dia, this.secretaria);
+    }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
+  }
+
   navegacao(a: Ator) {
     return this.db.$transaction(async tx => {
       const u = await contaDaSessao(tx, a);
-      const agora = new Date();
-      const configuracoes = await tx.liberacao_servico.findMany({ where: { igreja_id: u.igreja_id }, select: { acao: true, estado: true } });
-      const modos = new Map(configuracoes.map(c => [c.acao, c.estado]));
-      const registros = await tx.atribuicao_servico.findMany({ where: { igreja_id: u.igreja_id, usuario_id: u.id,
-        geracao_vinculo: u.geracao_vinculo, revogado_em: null } });
-      const vigentes = registros.filter(r => r.inicio <= agora && (!r.fim || r.fim > agora) &&
-        servicos.safeParse(r.acao).success && compativel(u.perfil, r.acao as Servico));
-      const efetivas = await filtrarAtribuicoesDeModelos(tx, u, vigentes, agora);
-      const ativos = new Set(codigosServico.filter(acao => modos.get(acao) !== 'PAUSADO' &&
-        decisaoAtribuicoes(u, acao, efetivas.filter(r => r.acao === acao), agora).permite));
-      const concessoes = [...new Set(efetivas.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
-      const perfis = concessoes.length ? await tx.modelo_atribuicoes.findMany({
-        where: { igreja_id: u.igreja_id, concessoes: { some: { id: { in: concessoes } } } },
-        select: { nome: true }, orderBy: { nome_normalizado: 'asc' },
-      }) : [];
+      const { ativos, perfis, modelo } = await this.servicosEPerfis(tx, u);
       const permissoes: Record<string, string[]> = {};
       for (const [modulo, acoes] of Object.entries(gruposServico))
         permissoes[modulo] = Object.entries(acoes).filter(([, acao]) => ativos.has(acao)).map(([operacao]) => operacao);
@@ -209,7 +226,7 @@ export class ContasAutorizacaoService {
         if (await this.secretaria.podeGerirCadastros(tx, u)) permissoes['campos-secretaria'] = ['view', 'create', 'edit'];
       } else { permissoes['autorizacoes-financeiras'] = []; }
       if (u.perfil === 'ADMINISTRADOR') permissoes.usuarios.push('create', 'edit', 'delete');
-      return { permissoes, perfis_atuacao: perfis.map(p => p.nome) };
+      return { permissoes, dashboard: modelo, perfis_atuacao: perfis.map(p => p.nome) };
     }, { isolationLevel: 'RepeatableRead' });
   }
 

@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { oficio_tipo, Prisma } from '@prisma/client';
+import { modelo_dashboard, oficio_tipo, Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { presidenciaSociedades } from '../orgaos/acesso-sociedades';
 import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
@@ -19,7 +19,9 @@ const requisitoSchema = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('cargo'), id: z.uuid() }),
   z.strictObject({ tipo: z.literal('oficio'), oficio: z.enum(oficio_tipo) }),
 ]);
+const dashboardSchema = z.strictObject({ dashboard: z.enum(modelo_dashboard) });
 const modeloBase = z.strictObject({
+  dashboard: dashboardSchema.shape.dashboard.default('padrao'),
   nome: z.string().transform(v => v.normalize('NFC').trim().replace(/\s+/g, ' ')).pipe(z.string().min(1).max(100)),
   acoes: z.array(servicos).min(1).max(acoesPermitidas.length).refine(acoes =>
     new Set(acoes).size === acoes.length && acoes.every(acao => acoesPermitidas.includes(acao))),
@@ -57,7 +59,7 @@ export class ModelosAtuacaoService {
     const conta = await contaDaSessao(tx, ator);
     if (conta.pessoa_id && (conta.perfil === 'ADMINISTRADOR' || (!somenteAdmin && await presidenciaSociedades(tx, conta, dia))))
       return conta;
-    throw new ForbiddenException(somenteAdmin ? 'A criação de perfis exige administrador identificado.' :
+    throw new ForbiddenException(somenteAdmin ? 'A configuração de perfis exige administrador identificado.' :
       'A decisão exige um administrador identificado ou a presidência institucional em exercício.');
   }
 
@@ -81,7 +83,7 @@ export class ModelosAtuacaoService {
       const modelos = await tx.modelo_atribuicoes.findMany({ where: { igreja_id: operador.igreja_id },
         include: incluirRequisitos, orderBy: { nome_normalizado: 'asc' } });
       return { pode_criar: operador.perfil === 'ADMINISTRADOR', modelos: modelos.map(m => ({
-        id: m.id, nome: m.nome, requisito: rotuloRequisito(m),
+        id: m.id, nome: m.nome, dashboard: m.dashboard, requisito: rotuloRequisito(m),
         requisitos: [m, ...m.requisitos_adicionais].map(rotuloRequisito),
         acoes: m.acoes.map(acao => ({ acao, rotulo: rotulosServico[acao] })),
       })) };
@@ -112,20 +114,35 @@ export class ModelosAtuacaoService {
       if (cargos.length && await tx.cargo_orgao.count({ where: { id: { in: cargos }, igreja_id, ...cargosElegiveis } }) !== cargos.length)
         throw new NotFoundException('Cargo indisponível para esta igreja.');
       const [primeiro, ...adicionais] = requisitos;
-      const modelo = await tx.modelo_atribuicoes.create({ data: { igreja_id, nome: v.nome,
+      const modelo = await tx.modelo_atribuicoes.create({ data: { igreja_id, nome: v.nome, dashboard: v.dashboard,
         nome_normalizado: v.nome.toLocaleLowerCase('pt-BR'), acoes: [...v.acoes].sort(), ...primeiro,
         ...(adicionais.length && { requisitos_adicionais: { createMany: {
           data: adicionais.map((r, indice) => ({ ...r, ordem: indice + 1 })),
         } } }) },
         select: { id: true, nome: true } });
       await this.auditar(tx, operador, 'SALVAR_MODELO_ATUACAO', modelo.id, v.fundamento ?? 'Criação de perfil de acesso', {
-        nome: modelo.nome, acoes: v.acoes, ...primeiro, requisitos,
+        nome: modelo.nome, dashboard: v.dashboard, acoes: v.acoes, ...primeiro, requisitos,
       });
       return modelo;
     }).catch(erro => {
       if (erro instanceof Prisma.PrismaClientKnownRequestError && erro.code === 'P2002')
         throw new ConflictException('Já existe um perfil de acesso com esse nome nesta igreja.');
       throw erro;
+    });
+  }
+
+  alterarDashboard(ator: Ator, id: string, body: unknown) {
+    const { dashboard } = validar(dashboardSchema, body);
+    return transacaoSerializavel(this.db, async tx => {
+      const operador = await this.operador(tx, ator, '', true);
+      const perfil = await this.buscar(tx, operador.igreja_id, id);
+      if (perfil.dashboard !== dashboard) {
+        await tx.modelo_atribuicoes.update({ where: { id_igreja_id: { id, igreja_id: operador.igreja_id } }, data: { dashboard } });
+        await this.auditar(tx, operador, 'ALTERAR_DASHBOARD_PERFIL', id, 'Alteração da página inicial do perfil.', {
+          anterior: perfil.dashboard, dashboard,
+        });
+      }
+      return { dashboard };
     });
   }
 

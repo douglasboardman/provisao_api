@@ -643,10 +643,14 @@ export class DocumentosService {
   }
 
   consultar(a: AtorSecretaria, parametros: unknown) {
-    const { contexto, pagina, tipo, visao, modelo, estado, busca, de, ate } = dto.validar(dto.consultaDocumentosSchema, parametros);
+    const { contexto, pagina, tipo, visao, modelo, reuniao, estado, busca, de, ate } = dto.validar(dto.consultaDocumentosSchema, parametros);
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a, true);
       const { somenteAtas } = await this.base.contextoDeAtas(tx, a, contexto);
+      if (reuniao) {
+        const encontro = await this.cadastros.reuniao(tx, a, reuniao);
+        if (encontro.contexto_id !== contexto) throw new NotFoundException('Reunião indisponível neste contexto.');
+      }
       const atasRestritas = await contextosDasAtasRestritas(tx, a.igreja_id, a.sub);
       const restritos = (await this.base.concessoes(tx, a, contexto)).some(g => g.pode_consultar_restritos);
       const linhas = await tx.$queryRaw<LinhaDocumento[]>`
@@ -658,6 +662,7 @@ export class DocumentosService {
         LEFT JOIN modelo_documento_versao mv ON mv.id = v.modelo_versao_id AND mv.igreja_id = d.igreja_id AND mv.contexto_id = d.contexto_id
         LEFT JOIN modelo_documento m ON m.id = mv.modelo_id AND m.igreja_id = mv.igreja_id AND m.contexto_id = mv.contexto_id
         WHERE d.igreja_id = ${a.igreja_id} AND d.contexto_id = ${contexto}
+          ${reuniao ? Prisma.sql`AND v.reuniao_id = ${reuniao}` : Prisma.empty}
           ${tipo ? Prisma.sql`AND d.tipo = ${tipo}::documento_tipo` : Prisma.empty}
           ${visao === 'expedidos' ? Prisma.sql`AND d.estado = 'EXPEDIDO'` : visao === 'andamento' ? Prisma.sql`AND d.estado IN ('EM_EDICAO', 'APROVADO')` : Prisma.empty}
           ${estado === 'ENCAMINHADO' ? Prisma.sql`AND d.estado = 'EM_EDICAO' AND d.encaminhado_em IS NOT NULL` :

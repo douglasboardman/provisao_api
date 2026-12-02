@@ -2521,7 +2521,15 @@ model evento_autorizacao {
   @@index([igreja_id, instante])
 }
 
+enum modelo_dashboard {
+  padrao
+  pastoral
+  financeiro
+  institucional
+}
+
 model modelo_atribuicoes {
+  dashboard         modelo_dashboard @default(padrao)
   id                String   @id @default(uuid())
   igreja_id         String
   nome              String

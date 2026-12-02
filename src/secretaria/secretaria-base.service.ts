@@ -135,7 +135,7 @@ export class SecretariaBaseService {
 
   async papeisContextuais(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1],
     conta: Conta, dia?: string) {
-    if (!(['CONSELHO', 'JUNTA', 'ASSEMBLEIA_GERAL', 'SOCIEDADE_INTERNA'].includes(contexto.orgao?.tipo ?? '') || contexto.orgao?.gestao_presidencial) || !conta.conta_atuacao || !conta.pessoa_id)
+    if (!(['CONSELHO', 'JUNTA', 'ASSEMBLEIA_GERAL', 'SOCIEDADE_INTERNA', 'UNIDADE_MINISTERIAL'].includes(contexto.orgao?.tipo ?? '') || contexto.orgao?.gestao_presidencial) || !conta.conta_atuacao || !conta.pessoa_id)
       return new Set<string>();
     const referencia = dia ?? await hojeDaIgreja(tx, contexto.igreja_id);
     const cargos = await this.atuacao.papeis(tx, contexto, conta.pessoa_id, referencia);

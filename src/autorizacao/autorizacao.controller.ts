@@ -42,6 +42,14 @@ export class AutorizacaoController {
     return this.modelos.salvar(req.user, body);
   }
 
+  @Patch('modelos-atuacao/:id/dashboard')
+  alterarDashboard(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.modelos.alterarDashboard(req.user, id, body);
+  }
+
+  @ContaComum() @Get('dashboard') @Header('Cache-Control', 'private, no-store')
+  dashboard(@Request() req) { return this.contas.dashboard(req.user); }
+
   @ContaComum() @Get('modelos-atuacao/:id/concessoes') @Header('Cache-Control', 'private, no-store')
   concessoesModelos(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
     return this.modelos.consultarConcessoes(req.user, id);

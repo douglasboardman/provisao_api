@@ -1,6 +1,6 @@
 import { podeServico } from '../autorizacao/operacao-atual';
 import { AtuacaoModeloService } from '../secretaria/atuacao-modelo.service';
-import { orgaosDeAtuacao, orgaosOficiaisDaConta, presidenciaSociedades } from './acesso-sociedades';
+import { acessoInstitucional, fichaNominal, presidenciaSociedades } from './acesso-sociedades';
 import { cabeNaFaixa, configuracaoOrgao, diaCivilOrgao, faixaCivil, regrasSociedade, sociedadeJuvenil } from './sociedades-regras';
 import { ContaComum, ServicoDaRota, ServicoEmContexto, contaDaSessao } from '../autorizacao/politica';
 import { z } from 'zod';
@@ -52,29 +52,11 @@ export class OrgaosController {
       oficial: { tipo: 'PRESBITERO_DOCENTE' }, data_inicio: { lte: data } }, select: { id: true } });
   }
 
-  private async acessoInstitucional(tx: Prisma.TransactionClient, req) {
-    const conta = await contaDaSessao(tx, req.user);
-    const dia = await hojeDaIgreja(tx, conta.igreja_id);
-    const poder = await presidenciaSociedades(tx, conta, dia);
-    const geral = conta.perfil === 'COMUM' && (await Promise.all((['ORGAOS_CONSULTAR','ORGAOS_CONFIGURAR','MANDATOS_REGISTRAR','CARGOS_REGISTRAR'] as const)
-      .map(acao => podeServico(tx, conta, acao)))).some(Boolean);
-    const oficiais = conta.perfil === 'COMUM' && !geral ? await orgaosOficiaisDaConta(tx, conta, dia, this.atuacao) : [];
-    const competencia = conta.perfil === 'COMUM' && conta.pessoa_id && await tx.competencia_unidades.findFirst({ where: {
-      igreja_id: conta.igreja_id, usuario_id: conta.id, pessoa_id: conta.pessoa_id,
-      inicio: { lte: new Date(dia) }, OR: [{ fim: null }, { fim: { gt: new Date(dia) } }],
-    }, select: { id: true } });
-    const unidades = competencia ? await tx.orgao_interno.findMany({ where: {
-      igreja_id: conta.igreja_id, tipo: 'UNIDADE_MINISTERIAL', gestao_presidencial: false,
-    }, select: { id: true } }) : [];
-    return { conta, dia, poder, geral, oficiais, unidades: unidades.map(u => u.id), orgaos: poder ? [] : await orgaosDeAtuacao(tx, conta, dia) };
-  }
-
   private async conferirFicha(tx: Prisma.TransactionClient, req, orgao: { id: string; tipo: string; tipo_padrao: string | null; gestao_presidencial: boolean }) {
     if (!sociedadeJuvenil(orgao.tipo_padrao) && req.user.perfil !== 'COMUM') return true;
-    const acesso = await this.acessoInstitucional(tx, req);
-    if (!sociedadeJuvenil(orgao.tipo_padrao) && (acesso.geral || acesso.oficiais.includes(orgao.id) || acesso.unidades.includes(orgao.id))) return true;
-    const contextual = orgao.tipo === 'SOCIEDADE_INTERNA' || orgao.gestao_presidencial;
-    const pode = contextual && (!!acesso.poder || acesso.orgaos.includes(orgao.id));
+    const conta = await contaDaSessao(tx, req.user);
+    const acesso = await acessoInstitucional(tx, conta, await hojeDaIgreja(tx, conta.igreja_id), this.atuacao);
+    const pode = fichaNominal(acesso, orgao);
     if (!pode && req.user.perfil === 'COMUM') throw new NotFoundException('Órgão indisponível para esta conta.');
     return pode;
   }
@@ -103,7 +85,8 @@ export class OrgaosController {
     const igrejaId = req.user.igreja_id;
     if (dia && !z.iso.date().safeParse(dia).success) throw new BadRequestException('Data inválida.');
     return this.prisma.$transaction(async tx => {
-      const acesso = await this.acessoInstitucional(tx, req);
+      const conta = await contaDaSessao(tx, req.user);
+      const acesso = await acessoInstitucional(tx, conta, await hojeDaIgreja(tx, igrejaId), this.atuacao);
       const scope: Prisma.orgao_internoWhereInput = { igreja_id: igrejaId, ...(req.user.perfil === 'COMUM' && !acesso.geral && {
         OR: [{ id: { in: [...acesso.orgaos, ...acesso.oficiais, ...acesso.unidades] } },
           ...(acesso.poder ? [{ tipo: 'SOCIEDADE_INTERNA' as const }, { gestao_presidencial: true }] : [])],

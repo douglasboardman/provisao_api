@@ -121,13 +121,17 @@ export class AtuacaoModeloService {
   }
 
   async podeAgendar(tx: Tx, c: Contexto, pessoa: string | null) {
-    if (c.orgao?.tipo === 'UNIDADE_MINISTERIAL') return c.orgao.ativo;
+    if (!pessoa || !c.orgao?.ativo) return false;
     const papeis = await this.papeis(tx, c, pessoa);
     if (papeis.has('PRESIDENCIA_CONSELHO')) return true;
     if (!papeis.size) return false;
-    if (c.orgao?.tipo === 'JUNTA' && await tx.cargo_orgao.findFirst({ where: {
-      id: { in: [...papeis] }, orgao_id: c.orgao_id!, codigo: 'PRESIDENTE', ativo: true,
+    if (await tx.cargo_orgao.findFirst({ where: {
+      igreja_id: c.igreja_id, id: { in: [...papeis] }, ativo: true,
+      ...(c.tipo === 'ASSEMBLEIA_GERAL' ? { orgao: { tipo: 'CONSELHO', ativo: true } } : { orgao_id: c.orgao_id! }),
+      OR: [{ codigo: { in: ['PRESIDENTE', 'VICE_PRESIDENTE'] } }, { funcao: { in: ['PRESIDENTE', 'VICE_PRESIDENTE'] } }],
     } })) return true;
+    // A Assembleia mantém as regras específicas de convocação e de sua mesa.
+    if (c.tipo !== 'ASSEMBLEIA_GERAL') return false;
     const modelos = await tx.modelo_documento.findMany({ where: { igreja_id: c.igreja_id, contexto_id: c.id, rascunho: null },
       select: { versoes: { orderBy: { numero: 'desc' }, take: 1, select: { finalidade: true, configuracao: true } } } });
     return modelos.some(({ versoes: [v] }) => {

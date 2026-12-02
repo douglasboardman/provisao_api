@@ -15,7 +15,7 @@ export const dataReuniaoAta = Prisma.sql`CASE WHEN d.tipo = 'ATA' THEN
   ELSE (SELECT to_char(r.data, 'YYYY-MM-DD') FROM reuniao r WHERE r.id = v.reuniao_id AND r.igreja_id = d.igreja_id
     AND r.contexto_id = d.contexto_id AND (NOT r.restrito OR d.restrito)) END END`;
 
-const numeroFormatado = Prisma.sql`coalesce(v.numero_original, v.fonte_congelada->>'numero', d.identificacao_livro,
+export const numeroFormatado = Prisma.sql`coalesce(v.numero_original, v.fonte_congelada->>'numero', d.identificacao_livro,
     CASE WHEN d.numero IS NOT NULL THEN concat_ws('/', lpad(d.numero::text, greatest(3, length(d.numero::text)), '0'), d.ano, d.sigla) END)`;
 
 export function buscaNumero(termo: string) {

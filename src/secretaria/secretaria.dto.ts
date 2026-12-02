@@ -124,7 +124,7 @@ export const consultaDocumentosSchema = z.strictObject({
   contexto: z.uuid(), pagina: z.coerce.number().int().min(0).max(100000).default(0),
   tipo: z.enum(['ATA', 'OUTRO']).optional(),
   visao: z.enum(['expedidos', 'andamento', 'todos']), busca: z.string().trim().max(255).optional(),
-  modelo: z.uuid().optional(), de: dia.optional(), ate: dia.optional(),
+  modelo: z.uuid().optional(), reuniao: z.uuid().optional(), de: dia.optional(), ate: dia.optional(),
   estado: z.enum(['EM_EDICAO', 'ENCAMINHADO', 'APROVADO', 'EXPEDIDO', 'ANULADO', 'CANCELADO', 'LEGADA_CONFERIDA']).optional(),
 }).refine(v => !v.de || !v.ate || v.de <= v.ate, 'A data final deve ser igual ou posterior à inicial.');
 export const documentoSchema = z.object({ ...chave, conferencia_abertura: z.string().length(64).optional(), retomar_convocacao: z.boolean().optional(), agendamento: z.strictObject({ local_id: z.uuid(), dados: entradaReuniao }).optional(), acao: z.enum(['criar', 'preparar']).optional(), usar_modelo_vigente: z.literal(true).optional(), contexto_id: z.uuid(), restrito: z.boolean(), versao: versaoSchema }).strict();
