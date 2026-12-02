@@ -19,7 +19,7 @@ import { buscaNumero, selecionarDocumentos, tabelasDocumentais } from './selecao
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { Prisma, type documento, type documento_versao } from '@prisma/client';
-import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, json } from './secretaria-base.service';
+import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, estadosConsultaDocumental, json } from './secretaria-base.service';
 import { planejamentoDaReuniao, SecretariaCadastrosService } from './secretaria-cadastros.service';
 import { transacaoComRetentativa } from '../orgaos/idempotencia';
 import { hojeDaIgreja } from '../orgaos/relogio-igreja';
@@ -646,7 +646,7 @@ export class DocumentosService {
     const { contexto, pagina, tipo, visao, modelo, reuniao, estado, busca, de, ate } = dto.validar(dto.consultaDocumentosSchema, parametros);
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a, true);
-      const { somenteAtas } = await this.base.contextoDeAtas(tx, a, contexto);
+      const { somenteAtas, somenteConsultaDocumental } = await this.base.contextoDeAtas(tx, a, contexto, true);
       if (reuniao) {
         const encontro = await this.cadastros.reuniao(tx, a, reuniao);
         if (encontro.contexto_id !== contexto) throw new NotFoundException('Reunião indisponível neste contexto.');
@@ -673,6 +673,7 @@ export class DocumentosService {
           ${de ? Prisma.sql`AND v.data_documento >= ${de}::date` : Prisma.empty}
           ${ate ? Prisma.sql`AND v.data_documento <= ${ate}::date` : Prisma.empty}
           ${somenteAtas ? Prisma.sql`AND d.tipo = 'ATA'` : Prisma.empty}
+          ${somenteConsultaDocumental ? Prisma.sql`AND d.estado::text IN (${Prisma.join(estadosConsultaDocumental)}) AND v.congelado_em IS NOT NULL` : Prisma.empty}
           AND ${visibilidadeDocumentosSql(restritos ? [contexto] : [], atasRestritas)}
         ORDER BY v.data_documento DESC NULLS LAST, d.id ASC
         LIMIT 31 OFFSET ${pagina * 30}
@@ -688,7 +689,8 @@ export class DocumentosService {
   async historico(a: AtorSecretaria, id: string, pagina: number) {
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a, true);
-      await this.base.documento(tx, a, id);
+      const d = await this.base.documento(tx, a, id, true);
+      if ((await this.base.contextoDeAtas(tx, a, d.contexto_id, true)).somenteConsultaDocumental) return [];
       const comandos = await tx.comando_secretaria.findMany({ where: { igreja_id: a.igreja_id, OR: [{ alvo_id: id }, { resultado: { path: ['id'], equals: id } }] }, select: { id: true, operacao: true, criado_em: true, dados: true, usuario: { select: { nome_usuario: true } } }, orderBy: [{ criado_em: 'desc' }, { id: 'asc' }], take: 30, skip: pagina * 30 });
       return comandos.map(c => {
         const dados = c.dados as Record<string, unknown>;
@@ -700,15 +702,15 @@ export class DocumentosService {
   async detalhe(a: AtorSecretaria, id: string) {
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a, true);
-      const d = await this.base.documento(tx, a, id);
-      const { somenteAtas } = await this.base.contextoDeAtas(tx, a, d.contexto_id);
+      const d = await this.base.documento(tx, a, id, true);
+      const { somenteAtas, somenteConsultaDocumental } = await this.base.contextoDeAtas(tx, a, d.contexto_id, true);
       await tx.logs_atividades.create({ data: { igreja_id: a.igreja_id, usuario_id: a.sub, acao: 'CONSULTA', tabela_afetada: 'documento', registro_id: id } });
       const atual = d.versoes.find(v => v.numero === d.versao_atual);
       const pendencias: PendenciaTramitacao[] = [];
       let atuacao: { criar: boolean; preparar: boolean } | undefined = a.perfil === 'COMUM' ? { criar: false, preparar: false } : undefined;
       let sugestoes_arrolados: dto.VersaoInput['conteudo']['arrolados'] | undefined;
       let dataFutura = false;
-      if (!somenteAtas && d.estado === 'EM_EDICAO' && atual?.modelo) {
+      if (!somenteAtas && !somenteConsultaDocumental && d.estado === 'EM_EDICAO' && atual?.modelo) {
         dataFutura = atual.data_documento.toISOString().slice(0, 10) > await hojeDaIgreja(tx, a.igreja_id);
         const config = dto.configuracaoSchema.safeParse(atual.modelo.configuracao);
         const conteudo = dto.conteudoSchema.safeParse(atual.conteudo);

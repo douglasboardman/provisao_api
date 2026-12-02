@@ -11,7 +11,10 @@ async function bootstrap() {
     origin: process.env.FRONTEND_URL ?? 'http://localhost:3001',
     credentials: true,
   });
-  app.use(['/minha-assembleia/salvar', '/secretaria/atas-legadas', '/secretaria/modelos', '/secretaria/cabecalhos-rodapes', '/secretaria/documentos'], json({ limit: '2mb' }));
+  app.use([
+    '/minha-assembleia/salvar', '/secretaria/atas-legadas', '/secretaria/modelos', '/secretaria/cabecalhos-rodapes',
+    '/secretaria/documentos', '/secretaria/livros/importar', '/secretaria/livros/:id/termos-legados',
+  ], json({ limit: '2mb' }));
   app.use(json());
   app.use(urlencoded({ extended: true }));
   // Aplica o ZodValidationPipe globalmente na aplicação

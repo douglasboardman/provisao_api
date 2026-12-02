@@ -36,9 +36,17 @@ export class CabecalhosRodapesService {
     if (m.arquivado) throw new ConflictException('Modelo arquivado não pode ser editado.');
   }
 
-  private async acesso(tx: Tx, a: AtorSecretaria, m: modelo_cabecalho_rodape, contexto: string) {
+  private async contextoParaConsulta(tx: Tx, a: AtorSecretaria, contexto: string) {
+    if ((await this.base.contextoDeAtas(tx, a, contexto, true)).somenteConsultaDocumental) return false;
     await this.gestao(tx, a, contexto);
-    if (contexto === m.contexto_id) return true;
+    return true;
+  }
+
+  private async acesso(tx: Tx, a: AtorSecretaria, m: modelo_cabecalho_rodape, contexto: string, paraUso = false) {
+    if (paraUso) await this.gestao(tx, a, contexto);
+    const gestor = paraUso || await this.contextoParaConsulta(tx, a, contexto);
+    if (m.arquivado && !gestor) throw new NotFoundException('Modelo indisponível neste contexto.');
+    if (contexto === m.contexto_id) return gestor;
     const compartilhado = !m.arquivado && await tx.compartilhamento_cabecalho_rodape.findFirst({
       where: { modelo_id: m.id, igreja_id: a.igreja_id, contexto_id: contexto, modelo: { contexto: { orgao: { ativo: true } } } },
     });
@@ -175,17 +183,23 @@ export class CabecalhosRodapesService {
   listar(a: AtorSecretaria, entrada: unknown) {
     const v = validar(dto.listarConjuntosSchema, entrada);
     return this.base.prisma.$transaction(async tx => {
-      await this.gestao(tx, a, v.contexto);
+      const gestor = await this.contextoParaConsulta(tx, a, v.contexto);
       if (v.visao === 'uso' && v.arquivados === 'true') throw new BadRequestException('Modelos arquivados não estão disponíveis para aplicação.');
+      if (!gestor && v.arquivados === 'true') throw new ForbiddenException('Consulta limitada a modelos publicados.');
+      const proprio = { contexto_id: v.contexto };
+      const publicado = { versoes: { some: {} }, contexto: { orgao: { ativo: true } } };
+      const compartilhado = { ...publicado, compartilhamentos: { some: { contexto_id: v.contexto } } };
       const where: Prisma.modelo_cabecalho_rodapeWhereInput = { igreja_id: a.igreja_id, arquivado: v.arquivados === 'true',
-        ...(v.visao === 'gestao' ? { contexto_id: v.contexto } : { versoes: { some: {} }, contexto: { orgao: { ativo: true } },
-          OR: [{ contexto_id: v.contexto }, { compartilhamentos: { some: { contexto_id: v.contexto } } }] }) };
+        ...(v.arquivados === 'true' ? proprio : { OR: [v.visao === 'uso' ? { ...proprio, ...publicado } : !gestor ? { ...proprio, versoes: publicado.versoes } : proprio, compartilhado] }) };
       const modelos = await tx.modelo_cabecalho_rodape.findMany({ where, skip: v.pagina * 50, take: 51, orderBy: [{ nome: 'asc' }, { id: 'asc' }],
-        include: { rascunho: v.visao === 'gestao' ? { select: { nome: true, descricao: true } } : false,
+        include: { rascunho: gestor && v.visao === 'gestao' ? { select: { nome: true, descricao: true } } : false,
           versoes: { orderBy: { numero: 'desc' }, take: 1, select: { id: true, numero: true, nome: true, descricao: true } } } });
-      return { itens: modelos.slice(0, 50).map(m => ({ id: m.id, contexto_id: m.contexto_id, revisao: m.revisao,
-        nome: m.rascunho?.nome ?? m.nome, descricao: m.rascunho?.descricao ?? m.descricao,
-        estado: m.arquivado ? 'ARQUIVADO' : m.rascunho ? 'EM_EDICAO' : 'PUBLICADO', ultima_versao: m.versoes[0] ?? null })), tem_proxima: modelos.length > 50 };
+      return { itens: modelos.slice(0, 50).map(m => {
+        const rascunho = m.contexto_id === v.contexto ? m.rascunho : null;
+        return { id: m.id, contexto_id: m.contexto_id, revisao: m.revisao,
+          nome: rascunho?.nome ?? m.nome, descricao: rascunho?.descricao ?? m.descricao,
+          estado: m.arquivado ? 'ARQUIVADO' : rascunho ? 'EM_EDICAO' : 'PUBLICADO', ultima_versao: m.versoes[0] ?? null };
+      }), tem_proxima: modelos.length > 50 };
     }, { isolationLevel: 'RepeatableRead' });
   }
 
@@ -206,7 +220,7 @@ export class CabecalhosRodapesService {
   async versaoAutorizada(tx: Tx, a: AtorSecretaria, id: string, contexto: string, paraUso = false) {
     const versao = await tx.modelo_cabecalho_rodape_versao.findFirst({ where: { id, igreja_id: a.igreja_id }, include: { modelo: true } });
     if (!versao) throw new NotFoundException('Versão não encontrada.');
-    await this.acesso(tx, a, versao.modelo, contexto);
+    await this.acesso(tx, a, versao.modelo, contexto, paraUso);
     if (paraUso && versao.modelo.arquivado) throw new NotFoundException('Conjunto arquivado indisponível para novas aplicações.');
     const { modelo: _modelo, ...conteudo } = versao;
     return conteudo;

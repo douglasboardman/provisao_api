@@ -51,6 +51,7 @@ export function regiaoHtml(blocos: ComposicaoPagina['corpo'], resolver: Resolver
       const cabecalho = b.primeira_linha_cabecalho ? '<thead>' + linhas.shift() + '</thead>' : '';
       return '<table>' + cabecalho + '<tbody>' + linhas.join('') + '</tbody></table>';
     }
+    if (b.tipo === 'separador') return '<hr class="separador">';
     if (especial && (b.tipo === 'imagem' || b.tipo === 'assinaturas' || b.tipo === 'quebra')) return especial(b);
     if (b.tipo !== 'paragrafo') throw new Error('Bloco de página incompatível.');
     const tag = b.estilo === 'titulo' ? 'h2' : b.estilo === 'subtitulo' ? 'h3' : 'p';

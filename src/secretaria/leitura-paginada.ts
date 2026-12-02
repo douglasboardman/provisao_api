@@ -17,6 +17,7 @@ export const estiloLeitura = `
 .leitura-paginada :is(p,h2,h3,.imagem-legenda) {white-space:pre-wrap}
 .leitura-paginada .corpo .fluxo-leitura {transform:translateY(var(--inicio-folha,0px))}
 .leitura-paginada :is(p,h2,h3,figure,ol,ul) {margin:0}
+.leitura-paginada hr.separador {width:100%;margin:0 0 .16cm;border:0;border-top:1px solid #797680}
 .leitura-paginada p {font:inherit;orphans:1;widows:1}
 .leitura-paginada :is(h2,h3) {font-family:inherit;color:inherit;line-height:inherit}
 .leitura-paginada h2 {font-size:1.35em}.leitura-paginada h3 {font-size:1.15em}
@@ -77,6 +78,8 @@ export async function montarLeitura(
   })
   folha.dataset.pagina = '1'
   const imagens = new Map(entrada.imagens.map((i) => [i.ocorrencia_id, i]))
+  // O marcador conserva o estilo do trecho e só é expandido no rodapé da folha.
+  const marcadoresPaginacao: { no: Text; original: string }[] = []
   for (const r of ['cabecalho', 'corpo', 'rodape'] as const) {
     const regiao = elemento('div', 'pagina-regiao ' + r + (r === 'corpo' ? ' com-notas' : ''), folha)
     const e = config.espacamento_cm[r]
@@ -92,6 +95,16 @@ export async function montarLeitura(
     elemento('div', 'imagens-frente', area)
     const fluxo = elemento('div', 'fluxo-leitura', visor)
     fluxo.append(conteudo[r])
+    if (r === 'rodape') {
+      const textos = document.createTreeWalker(fluxo, NodeFilter.SHOW_TEXT)
+      for (let no = textos.nextNode(); no; no = textos.nextNode()) {
+        const texto = no as Text
+        if (texto.data.includes('{{PAGINACAO}}')) {
+          marcadoresPaginacao.push({ no: texto, original: texto.data })
+          texto.data = texto.data.split('{{PAGINACAO}}').join('Pág. 1 de 1')
+        }
+      }
+    }
     fluxo.querySelectorAll('.quebra').forEach((quebra) => quebra.replaceChildren())
     if (!fluxo.children.length) fluxo.append(document.createElement('p'))
     fluxo.querySelectorAll('p:empty').forEach((p) => p.append(document.createElement('br')))
@@ -168,6 +181,9 @@ export async function montarLeitura(
     corpo.style.setProperty('--inicio-folha', -f.inicio + 'px')
     corpo.style.setProperty('--altura-folha', Math.max(0, f.fim - f.inicio) + 'px')
     notasDaPagina(f)
+    for (const { no, original } of marcadoresPaginacao) {
+      no.data = original.split('{{PAGINACAO}}').join(`Pág. ${numero} de ${paginas.length}`)
+    }
     motor.medirImagens(folha, faixas)
   }
   medidor.remove()

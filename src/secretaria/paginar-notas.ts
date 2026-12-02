@@ -30,7 +30,7 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
       // A quebra segue a ordem do documento. Sobrescritos e fontes com
       // ascendentes altos podem começar visualmente antes de sua posição Y.
       if (n.classList.contains('quebra')) { grupo++; continue }
-      if (n.dataset.nota || n.tagName === 'IMG' || n.tagName === 'BR' || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
+      if (n.dataset.nota || n.tagName === 'IMG' || n.tagName === 'BR' || n.matches('hr.separador') || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
     } else if (!n.parentElement?.closest('[data-nota]')) {
       range.selectNodeContents(n)
       for (const rect of Array.from(range.getClientRects())) incluir(rect)

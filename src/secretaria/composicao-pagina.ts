@@ -34,6 +34,7 @@ function blocosComParagrafos<P extends typeof paragrafo | typeof paragrafoComIma
     z.strictObject({ tipo: z.literal('tabela'), linhas: z.array(z.array(paragrafosInternos).min(1).max(12)).min(1).max(100), primeira_linha_cabecalho: z.boolean() }),
     z.strictObject({ tipo: z.literal('imagem'), arquivo_id: z.uuid(), descricao: z.string().max(255) }),
     z.strictObject({ tipo: z.literal('quebra') }),
+    z.strictObject({ tipo: z.literal('separador') }),
     z.strictObject({ tipo: z.literal('assinaturas') }),
   ] as const;
 }

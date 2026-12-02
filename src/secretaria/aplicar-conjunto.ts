@@ -18,6 +18,7 @@ export function aplicarConjunto(destino: ComposicaoPagina, origem: ConteudoCabec
   }
   const pagina = { ...structuredClone(destino), ...regioes, versao_formato: 2 as const,
     pagina: { ...destino.pagina, altura_minima_cm: structuredClone(origem.altura_minima_cm),
+      margens_cm: { ...destino.pagina.margens_cm, inferior: origem.margem_inferior_cm ?? destino.pagina.margens_cm.inferior },
       espacamento_cm: { ...destino.pagina.espacamento_cm, ...structuredClone(origem.espacamento_cm) } } };
   const validado = paginaTextoSchema.safeParse(pagina);
   if (!validado.success) throw new BadRequestException('As medidas ou o conteúdo do conjunto não cabem no modelo de destino. Confira as regiões e margens.');

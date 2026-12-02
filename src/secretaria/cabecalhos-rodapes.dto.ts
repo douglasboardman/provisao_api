@@ -7,6 +7,7 @@ const pagina = composicaoPaginaV2Schema.shape.pagina.shape;
 const conteudoBase = z.strictObject({
   versao_formato: z.literal(2),
   fonte: pagina.fonte, tamanho_pt: pagina.tamanho_pt,
+  margem_inferior_cm: pagina.margens_cm.shape.inferior.optional(),
   altura_minima_cm: pagina.altura_minima_cm,
   espacamento_cm: z.strictObject({ cabecalho: pagina.espacamento_cm.shape.cabecalho, rodape: pagina.espacamento_cm.shape.rodape }),
   cabecalho: composicaoPaginaV2Schema.shape.cabecalho,
@@ -18,12 +19,12 @@ export type ConteudoCabecalhoRodape = z.infer<typeof conteudoBase>;
 export function paginaDoConjunto(c: ConteudoCabecalhoRodape): ComposicaoPaginaV2 {
   return { versao_formato: 2, cabecalho: c.cabecalho, rodape: c.rodape, corpo: [], notas: {},
     pagina: { papel: 'A4', orientacao: 'retrato', fonte: c.fonte, tamanho_pt: c.tamanho_pt,
-      altura_minima_cm: c.altura_minima_cm, margens_cm: { superior: 2, inferior: 2, esquerda: 2, direita: 2 },
+      altura_minima_cm: c.altura_minima_cm, margens_cm: { superior: 2, inferior: c.margem_inferior_cm ?? 2, esquerda: 2, direita: 2 },
       espacamento_cm: { ...c.espacamento_cm, corpo: { superior: 0, inferior: 0 } } } };
 }
 export function temConteudoVisual(c: ConteudoCabecalhoRodape) {
   const blocos = [...c.cabecalho, ...c.rodape];
-  return blocos.some(b => b.tipo === 'imagem') || paragrafos(blocos).some(p => p.trechos.some(t =>
+  return blocos.some(b => b.tipo === 'imagem' || b.tipo === 'separador') || paragrafos(blocos).some(p => p.trechos.some(t =>
     t.tipo === 'campo' || t.tipo === 'imagem' || (t.tipo === 'texto' && t.texto.trim().length > 0)));
 }
 export const conteudoCabecalhoRodapeSchema = conteudoBase.superRefine((c, ctx) => {

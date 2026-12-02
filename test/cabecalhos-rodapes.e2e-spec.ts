@@ -43,7 +43,7 @@ describe('Contrato de conteúdo de cabeçalhos e rodapés', () => {
 const integration = process.env.CABECALHOS_RODAPES_INTEGRATION === '1' ? describe : describe.skip;
 integration('Cabeçalhos e rodapés: HTTP e PostgreSQL real', () => {
   let app: INestApplication, db: PrismaService, igreja: string, outra: string, storageRoot: string;
-  let admin: string, externo: string, comum: string, auditor: string, secretario: string, ocupacao: string;
+  let admin: string, externo: string, comum: string, auditor: string, secretario: string, segundo: string, ocupacao: string;
   let conselho: string, assembleia: string, junta: string, contextoExterno: string;
   const cookies = new Map<string, string>();
   const base = '/secretaria/cabecalhos-rodapes';
@@ -71,7 +71,7 @@ integration('Cabeçalhos e rodapés: HTTP e PostgreSQL real', () => {
     igreja = (await db.igreja.create({ data: { nome: 'Teste de cabeçalhos', mfa_obrigatorio: false } })).id;
     outra = (await db.igreja.create({ data: { nome: 'Outra igreja', mfa_obrigatorio: false } })).id;
     admin = await conta('ADMINISTRADOR'); externo = await conta('ADMINISTRADOR', outra);
-    comum = await conta('COMUM'); auditor = await conta('AUDITOR'); secretario = await conta('COMUM', igreja, true);
+    comum = await conta('COMUM'); auditor = await conta('AUDITOR'); secretario = await conta('COMUM', igreja, true); segundo = await conta('COMUM', igreja, true);
     await db.$executeRaw`SELECT instalar_estrutura_institucional(${igreja})`;
     await db.$executeRaw`SELECT instalar_estrutura_institucional(${outra})`;
     const cs = await db.contexto_secretaria.findMany({ where: { igreja_id: igreja }, include: { orgao: true } });
@@ -79,14 +79,18 @@ integration('Cabeçalhos e rodapés: HTTP e PostgreSQL real', () => {
     assembleia = cs.find(c => c.orgao.tipo === 'ASSEMBLEIA_GERAL')!.id;
     junta = cs.find(c => c.orgao.tipo === 'JUNTA')!.id;
     contextoExterno = (await db.contexto_secretaria.findFirstOrThrow({ where: { igreja_id: outra } })).id;
-    const u = await db.usuarios.findUniqueOrThrow({ where: { id: secretario } }), dia = new Date('2026-01-01');
-    const of = await db.oficial.create({ data: { igreja_id: igreja, pessoa_id: u.pessoa_id!, tipo: 'PRESBITERO_REGENTE' } });
-    await db.eventos_membresia.create({ data: { igreja_id: igreja, pessoa_id: u.pessoa_id!, tipo_evento: 'ADMISSAO', rol: 'COMUNGANTES', motivacao_evento: 'PROFISSAO_DE_FE', data_evento: dia, referencia_documental: 'Ensaio' } });
-    await db.evento_oficial.create({ data: { igreja_id: igreja, oficial_id: of.id, tipo: 'ORDENACAO', data_efeito: dia, ordem: 1, autoridade: 'Concílio', evidencia: 'Ensaio' } });
-    await db.mandato_oficial.create({ data: { igreja_id: igreja, oficial_id: of.id, data_eleicao: dia, data_posse: dia, termino_previsto: new Date('2031-01-01'), autoridade: 'Assembleia', evidencia: 'Ensaio', avaliacao_eleicao: {} } });
-    const orgao_id = cs.find(c => c.id === conselho)!.orgao_id;
-    const cargo = await db.cargo_orgao.findFirstOrThrow({ where: { igreja_id: igreja, orgao_id, funcao: 'SECRETARIO' } });
-    ocupacao = (await db.ocupacao_cargo.create({ data: { igreja_id: igreja, orgao_id, cargo_id: cargo.id, pessoa_id: u.pessoa_id!, inicio: dia, termino_previsto: new Date('2031-01-01') } })).id;
+    async function ocupar(id: string, codigo: string) {
+      const u = await db.usuarios.findUniqueOrThrow({ where: { id } }), dia = new Date('2026-01-01');
+      const of = await db.oficial.create({ data: { igreja_id: igreja, pessoa_id: u.pessoa_id!, tipo: 'PRESBITERO_REGENTE' } });
+      await db.eventos_membresia.create({ data: { igreja_id: igreja, pessoa_id: u.pessoa_id!, tipo_evento: 'ADMISSAO', rol: 'COMUNGANTES', motivacao_evento: 'PROFISSAO_DE_FE', data_evento: dia, referencia_documental: 'Ensaio' } });
+      await db.evento_oficial.create({ data: { igreja_id: igreja, oficial_id: of.id, tipo: 'ORDENACAO', data_efeito: dia, ordem: 1, autoridade: 'Concílio', evidencia: 'Ensaio' } });
+      await db.mandato_oficial.create({ data: { igreja_id: igreja, oficial_id: of.id, data_eleicao: dia, data_posse: dia, termino_previsto: new Date('2031-01-01'), autoridade: 'Assembleia', evidencia: 'Ensaio', avaliacao_eleicao: {} } });
+      const orgao_id = cs.find(c => c.id === conselho)!.orgao_id;
+      const cargo = await db.cargo_orgao.findFirstOrThrow({ where: { igreja_id: igreja, orgao_id, codigo } });
+      return (await db.ocupacao_cargo.create({ data: { igreja_id: igreja, orgao_id, cargo_id: cargo.id, pessoa_id: u.pessoa_id!, inicio: dia, termino_previsto: new Date('2031-01-01') } })).id;
+    }
+    ocupacao = await ocupar(secretario, 'SECRETARIO');
+    await ocupar(segundo, 'SEGUNDO_SECRETARIO');
   }, 30000);
   afterAll(async () => { await app?.close(); if (storageRoot) await rm(storageRoot, { recursive: true, force: true }); });
 
@@ -151,6 +155,45 @@ integration('Cabeçalhos e rodapés: HTTP e PostgreSQL real', () => {
     await http(admin, 'patch', '/' + draft.id + '/compartilhamento').send({ ...comando(1), contextos_ids: [conselho] }).expect(200);
     await http(secretario, 'get', '/' + draft.id).query({ contexto: conselho }).expect(404);
     expect((await http(secretario, 'get').query({ contexto: conselho })).body.itens.some(i => i.id === draft.id)).toBe(false);
+  });
+  it('dá aos dois secretários a mesma gestão no Conselho e na Assembleia e somente consulta na Junta', async () => {
+    const criado = (await http(admin, 'post').send(criar({ contexto_id: junta })).expect(201)).body;
+    const rascunho = (await http(admin, 'post').send(criar({ contexto_id: junta, publicar: false })).expect(201)).body;
+    const chamar = (id: string, url: string) => request(app.getHttpServer()).get(url).set('Cookie', cookies.get(id)!);
+    const criarAta = (restrito: boolean) => db.$transaction(async tx => {
+      const doc = await tx.documento.create({ data: { igreja_id: igreja, contexto_id: junta, tipo: 'ATA', perfil: 'ATA_LEGADA', estado: 'LEGADA_CONFERIDA', restrito } });
+      const v = await tx.documento_versao.create({ data: { igreja_id: igreja, contexto_id: junta, documento_id: doc.id,
+        numero: 1, assunto: 'Ata de teste', data_documento: new Date('2026-02-02'), conteudo: { teor: 'Texto de teste' },
+        fonte_congelada: { legado: { autoridade: 'Ensaio' } } } });
+      await tx.documento_versao.update({ where: { id: v.id }, data: { congelado_em: new Date() } });
+      return doc.id;
+    });
+    const ata = await criarAta(false), sigilosa = await criarAta(true);
+    const minuta = await db.documento.create({ data: { igreja_id: igreja, contexto_id: junta, tipo: 'OUTRO', perfil: 'CARTA' } });
+    for (const usuario of [secretario, segundo]) {
+      const contextos = (await chamar(usuario, '/secretaria/contextos').expect(200)).body;
+      expect(contextos).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: conselho, pode_gerir_modelos: true, pode_editar_ata_legada: true }),
+        expect.objectContaining({ id: assembleia, pode_gerir_modelos: true, pode_editar_ata_legada: true }),
+        expect.objectContaining({ id: junta, somente_consulta_documental: true, pode_gerir_modelos: false, pode_editar_ata_legada: false, pode_preparar: false }),
+      ]));
+      for (const contexto_id of [conselho, assembleia]) {
+        const modelo = (await http(admin, 'post').send(criar({ contexto_id })).expect(201)).body;
+        await http(usuario, 'post', '/' + modelo.id + '/editar').send(comando(1)).expect(201);
+      }
+      const modelos = (await http(usuario, 'get').query({ contexto: junta, visao: 'gestao' }).expect(200)).body.itens;
+      expect(modelos).toEqual(expect.arrayContaining([expect.objectContaining({ id: criado.id, estado: 'PUBLICADO' })]));
+      expect(modelos.some(m => m.id === rascunho.id)).toBe(false);
+      await http(usuario, 'get', '/versoes/' + criado.versao_id).query({ contexto: junta }).expect(200);
+      await http(usuario, 'post', '/' + criado.id + '/editar').send(comando(1)).expect(404);
+      await http(usuario, 'get', '/' + rascunho.id).query({ contexto: junta }).expect(404);
+      const documentos = (await chamar(usuario, '/secretaria/documentos/consulta').query({ contexto: junta, visao: 'todos' }).expect(200)).body.itens;
+      expect(documentos.map(d => d.id).sort()).toEqual([ata, sigilosa].sort());
+      await chamar(usuario, '/secretaria/documentos/' + ata).expect(200);
+      // Membros do Conselho já têm acesso às atas restritas. A consulta não revela a minuta.
+      await chamar(usuario, '/secretaria/documentos/' + sigilosa).expect(200);
+      await chamar(usuario, '/secretaria/documentos/' + minuta.id).expect(404);
+    }
   });
   it('arquiva sem perder histórico e retira o conjunto do seletor', async () => {
     const m = (await http(admin, 'post').send(criar()).expect(201)).body;

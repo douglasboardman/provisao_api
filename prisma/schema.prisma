@@ -496,6 +496,7 @@ model arquivo_privado {
   scans_assinatura conferencia_fisica[]
   livros_historicos livro_atas[]
   registros_livro registro_livro[]
+  termo_livro_legado termo_livro_legado?
 
   anexos_documento anexo_documento[]
   artefatos_documento trabalho_renderizacao[]
@@ -2147,8 +2148,32 @@ model livro_atas {
   registros registro_livro[]
   eventos evento_livro[]
   complementos complemento_livro[]
+  termos_legados termo_livro_legado[]
   @@unique([id, igreja_id, contexto_id])
   @@unique([igreja_id, contexto_id, serie, numero])
+}
+
+enum termo_livro_legado_natureza {
+  ABERTURA
+  ENCERRAMENTO
+}
+
+model termo_livro_legado {
+  livro_id String
+  igreja_id String
+  contexto_id String
+  natureza termo_livro_legado_natureza
+  arquivo_id String
+  data_original DateTime? @db.Date
+  teor String @db.Text
+  assinante String @db.VarChar(255)
+  cargo_assinante String? @db.VarChar(255)
+  observacoes String? @db.VarChar(1000)
+  criado_em DateTime @default(now())
+  livro livro_atas @relation(fields: [livro_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict)
+  arquivo arquivo_privado @relation(fields: [arquivo_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([livro_id, natureza])
+  @@unique([arquivo_id, igreja_id])
 }
 
 model registro_livro {

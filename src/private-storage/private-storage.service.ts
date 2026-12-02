@@ -19,6 +19,7 @@ export const arquivoSemVinculoDeExpedicao = {
   finais_documento: { none: {} },
   faces_livro: { none: {} },
   scans_assinatura: { none: {} },
+  termo_livro_legado: { is: null },
 } satisfies Prisma.arquivo_privadoWhereInput;
 @Injectable()
 export class PrivateStorageService {

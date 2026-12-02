@@ -32,14 +32,27 @@ const criarSchema = cadastro
     reserva_exame: z.number().int().nonnegative().max(2000),
   })
   .strict();
+const naturezaTermoLegado = z.enum(['ABERTURA', 'ENCERRAMENTO']);
+const termoLegadoSchema = z.strictObject({
+  natureza: naturezaTermoLegado,
+  arquivo_id: z.uuid(),
+  data_original: dto.dia.optional(),
+  teor: z.string().trim().min(1).max(200000),
+  assinante: dto.nome,
+  cargo_assinante: dto.nome.optional(),
+  observacoes: dto.texto.optional(),
+});
 const importarSchema = cadastro
   .extend({
-    data_historica: dto.dia,
-    arquivo_historico_id: z.uuid(),
+    data_historica: dto.dia.optional(),
+    arquivo_historico_id: z.uuid().optional(),
+    termos_legados: z.array(termoLegadoSchema).max(2).optional(),
     autoridade: dto.nome,
     evidencia: dto.texto,
   })
-  .strict();
+  .strict()
+  .refine(v => v.arquivo_historico_id || v.termos_legados?.length, 'Envie o PDF do acervo ou ao menos um termo legado.')
+  .refine(v => !v.termos_legados || new Set(v.termos_legados.map(t => t.natureza)).size === v.termos_legados.length, 'Envie um termo por natureza.');
 const referenciaIPB = 'Manual Presbiteriano 2025, Regulamento para Confecção de Atas, arts. 2 a 8, 11 e 20.';
 const transicaoSchema = dto.comandoSchema.extend({ motivo: dto.texto }).strict();
 const complementoSchema = transicaoSchema.extend({ versao_id: z.uuid() }).strict();
@@ -190,25 +203,9 @@ export class LivrosService {
     return this.criarComando(a, 'LIVRO_IMPORTAR', v, async (tx) => {
       await this.base.competente(tx, a, v.contexto_id, 'pode_aprovar');
       const { dados } = await this.identidade(tx, a, v);
-      if (v.data_historica > (await hojeDaIgreja(tx, a.igreja_id)))
+      if (v.data_historica && v.data_historica > (await hojeDaIgreja(tx, a.igreja_id)))
         throw new BadRequestException('Data histórica posterior ao dia atual.');
-      const arquivo = await tx.arquivo_privado.findFirst({
-        where: {
-          id: v.arquivo_historico_id,
-          igreja_id: a.igreja_id,
-          usuario_id: a.sub,
-          artefatos_documento: { none: {} },
-          anexos_documento: { none: {} },
-          imagens_modelo: { none: {} }, imagens_modelo_rascunho: { none: {} },
-          imagens_cabecalho_rodape: { none: {} }, imagens_cabecalho_rodape_rascunho: { none: {} },
-          livros_historicos: { none: {} },
-          registros_livro: { none: {} },
-          ...arquivoSemVinculoDeExpedicao,
-        },
-      });
-      if (!arquivo || (await this.storage.readVerified(arquivo)).subarray(0, 5).toString() !== '%PDF-') {
-        throw new BadRequestException('Envie o PDF digitalizado ao armazenamento privado antes de cadastrar o acervo.');
-      }
+      if (v.arquivo_historico_id) await this.conferirPdfHistorico(tx, a, v.arquivo_historico_id);
       const livro = await tx.livro_atas.create({
         data: {
           ...dados,
@@ -216,17 +213,93 @@ export class LivrosService {
           modalidade: 'FISICO_DIGITALIZADO',
           reserva_exame: 0,
           estado: 'ENCERRADO',
-          arquivo_historico_id: arquivo.id,
-          data_historica: dataCivil(v.data_historica),
+          arquivo_historico_id: v.arquivo_historico_id,
+          data_historica: v.data_historica ? dataCivil(v.data_historica) : null,
         },
       });
       await this.evento(tx, a, livro, 'IMPORTAR_ACERVO', {
         autoridade: v.autoridade,
         evidencia: v.evidencia,
-        motivo: 'Cadastro de acervo físico encerrado',
+        motivo: 'Cadastro de acervo físico histórico',
       });
+      for (const termo of v.termos_legados ?? []) await this.salvarTermoLegado(tx, a, livro, termo);
       return { id: livro.id, revisao: livro.revisao };
     });
+  }
+
+  private async conferirPdfHistorico(tx: Tx, a: AtorSecretaria, id: string) {
+    const arquivo = await tx.arquivo_privado.findFirst({
+      where: {
+        id, igreja_id: a.igreja_id, usuario_id: a.sub,
+        artefatos_documento: { none: {} }, anexos_documento: { none: {} },
+        imagens_modelo: { none: {} }, imagens_modelo_rascunho: { none: {} },
+        imagens_cabecalho_rodape: { none: {} }, imagens_cabecalho_rodape_rascunho: { none: {} },
+        livros_historicos: { none: {} }, registros_livro: { none: {} }, matrizes_assinadas: { none: {} },
+        ...arquivoSemVinculoDeExpedicao,
+      },
+    });
+    if (!arquivo) throw new BadRequestException('Envie um PDF digitalizado ainda disponível no armazenamento privado.');
+    const bytes = await this.storage.readVerified(arquivo);
+    if (bytes.subarray(0, 5).toString() !== '%PDF-')
+      throw new BadRequestException('Envie o original digitalizado em PDF.');
+    return bytes;
+  }
+
+  private async salvarTermoLegado(tx: Tx, a: AtorSecretaria, livro: livro_atas, termo: z.infer<typeof termoLegadoSchema>) {
+    if (livro.modalidade !== 'FISICO_DIGITALIZADO')
+      throw new BadRequestException('Termos legados pertencem ao acervo físico digitalizado.');
+    const { data_original, ...dados } = termo;
+    if (data_original && data_original > await hojeDaIgreja(tx, livro.igreja_id))
+      throw new BadRequestException('A data original do termo é posterior ao dia atual.');
+    const chave = { livro_id: livro.id, natureza: termo.natureza };
+    if (await tx.termo_livro_legado.findUnique({ where: { livro_id_natureza: chave }, select: { natureza: true } }))
+      throw new ConflictException('O livro já tem um termo legado desta natureza.');
+    const bytes = await this.conferirPdfHistorico(tx, a, termo.arquivo_id);
+    const pdf = await PDFDocument.load(bytes).catch(() => null);
+    if (!pdf?.getPageCount()) throw new BadRequestException('O original digitalizado deve ser um PDF válido com páginas.');
+    await tx.termo_livro_legado.create({
+      data: {
+        ...dados, ...chave, igreja_id: livro.igreja_id, contexto_id: livro.contexto_id,
+        data_original: data_original ? dataCivil(data_original) : null,
+      },
+    });
+    await this.evento(tx, a, livro, 'IMPORTAR_TERMO_LEGADO', {
+      autoridade: termo.assinante, evidencia: 'Original digitalizado e teor transcrito',
+      motivo: termo.natureza === 'ABERTURA' ? 'Termo de abertura legado' : 'Termo de encerramento legado',
+    });
+  }
+
+  async importarTermoLegado(a: AtorSecretaria, id: string, dados: unknown) {
+    exigirLivros();
+    const v = dto.validar(termoLegadoSchema.extend(dto.chave), dados);
+    try {
+      return await this.base.comando(a, 'LIVRO_IMPORTAR_TERMO', id, v, async tx => {
+        const livro = await this.autorizado(tx, a, id);
+        await this.base.competente(tx, a, livro.contexto_id, 'pode_aprovar');
+        const { idempotencia: _, ...termo } = v;
+        await this.salvarTermoLegado(tx, a, livro, termo);
+        return { id, revisao: livro.revisao };
+      });
+    } catch (erro) {
+      if (erro instanceof Prisma.PrismaClientKnownRequestError && erro.code === 'P2002')
+        throw new ConflictException('O termo ou o PDF já está vinculado ao acervo.');
+      throw erro;
+    }
+  }
+
+  async baixarTermoLegado(a: AtorSecretaria, id: string, tipo: string) {
+    exigirLivros();
+    const natureza = dto.validar(naturezaTermoLegado, tipo);
+    const termo = await this.base.prisma.$transaction(async tx => {
+      await this.base.operador(tx, a);
+      const livro = await this.autorizado(tx, a, id);
+      return tx.termo_livro_legado.findFirst({
+        where: { livro_id: livro.id, igreja_id: livro.igreja_id, contexto_id: livro.contexto_id, natureza },
+        select: { arquivo: true },
+      });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    if (!termo) throw new NotFoundException('Termo legado indisponível.');
+    return this.storage.readAuthorized(a, termo.arquivo);
   }
 
   private async criarComando<T extends { contexto_id: string; idempotencia: string }>(
@@ -308,7 +381,7 @@ export class LivrosService {
             arquivo: { select: { sha256: true } },
           },
         });
-        const [termos, eventos, complementos, atasLegadas] = await Promise.all([
+        const [termos, eventos, complementos, atasLegadas, termosLegados] = await Promise.all([
           tx.documento_versao.findMany({
             where: { livro_id: id, documento: sigilo, modelo: { finalidade: { in: ['TERMO_ABERTURA', 'TERMO_ENCERRAMENTO'] } } },
             select: {
@@ -345,9 +418,14 @@ export class LivrosService {
           }),
           tx.documento_versao.findMany({
             where: { livro_id: id, igreja_id: a.igreja_id, contexto_id: livro.contexto_id,
-              legada_superada: false, documento: { estado: 'LEGADA_CONFERIDA', ...sigilo } },
+              legada_superada: false, documento: { tipo: 'ATA', estado: 'LEGADA_CONFERIDA', ...sigilo } },
             select: { documento_id: true, numero_original: true, assunto: true, data_documento: true, folhas_legadas: true },
             orderBy: [{ data_documento: 'asc' }, { numero_original: 'asc' }, { id: 'asc' }],
+          }),
+          tx.termo_livro_legado.findMany({
+            where: { livro_id: id },
+            select: { natureza: true, data_original: true, teor: true, assinante: true, cargo_assinante: true, observacoes: true },
+            orderBy: { natureza: 'asc' },
           }),
         ]);
         await tx.logs_atividades.create({
@@ -368,13 +446,14 @@ export class LivrosService {
             select: { numero: true, cancelada_em: true, motivo: true }, orderBy: { numero: 'asc' },
           }),
           capacidade_faces: capacidadeEmFaces(livro),
-          totais: livro.arquivo_historico_id ? null : totaisLivro(livro, registros),
+          totais: livro.modalidade === 'FISICO_DIGITALIZADO' ? null : totaisLivro(livro, registros),
           registros: registros.filter(r => podeLerAtasRestritas || r.versao.documento.tipo !== 'ATA' || !r.versao.documento.restrito).map((r) => ({
             ...r,
             inicio: faceDoLivro(livro, r.posicao_inicio),
             fim: faceDoLivro(livro, r.posicao_fim),
           })),
           termos,
+          termos_legados: termosLegados,
           eventos,
           complementos,
           atas_legadas: atasLegadas,

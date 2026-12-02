@@ -74,6 +74,29 @@ export class LivrosController {
     return this.livros.importar(req.user, dados);
   }
 
+  @Post(':id/termos-legados')
+  importarTermoLegado(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() dados: unknown) {
+    return this.livros.importarTermoLegado(req.user, id, dados);
+  }
+
+  @OperacaoContextual()
+  @Get(':id/termos-legados/:natureza/arquivo')
+  async baixarTermoLegado(
+    @Request() req: RequestSecretaria,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('natureza') natureza: string,
+    @Res() res: Response,
+  ) {
+    const bytes = await this.livros.baixarTermoLegado(req.user, id, natureza);
+    res.set({
+      'Content-Type': 'application/pdf',
+      'Content-Disposition': 'attachment; filename="termo-legado.pdf"',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.send(bytes);
+  }
+
   @OperacaoContextual()
   @Get(':id')
   @Header('Cache-Control', 'private, no-store')

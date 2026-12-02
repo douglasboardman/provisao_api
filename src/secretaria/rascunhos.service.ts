@@ -185,10 +185,10 @@ export class RascunhosService {
   async listar(a: AtorSecretaria, documento: string) {
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a, true);
-      const d = await this.base.documento(tx, a, documento);
+      const d = await this.base.documento(tx, a, documento, true);
       const jobs = await tx.trabalho_renderizacao.findMany({
         where: {
-          igreja_id: a.igreja_id, versao: { documento_id: d.id },
+          igreja_id: a.igreja_id, versao_id: { in: d.versoes.map(v => v.id) },
           OR: [{ finalidade: 'MATRIZ_APROVADA' }, { finalidade: 'RASCUNHO', revisao_documento: d.estado === 'EM_EDICAO' ? d.revisao : -1 }],
         },
         select: { id: true, estado: true, finalidade: true, revisao_documento: true, medicao_revisao: true, paginas_medidas: true, versao_id: true, arquivo: { select: { sha256: true, tamanho: true } } },
@@ -201,8 +201,8 @@ export class RascunhosService {
 
   private async autorizado(tx: Tx, a: AtorSecretaria, documento: string, id: string) {
     await this.base.operador(tx, a, true);
-    const d = await this.base.documento(tx, a, documento);
-    const job = await tx.trabalho_renderizacao.findFirst({ where: { id, igreja_id: a.igreja_id, versao: { documento_id: d.id } }, include: { arquivo: true } });
+    const d = await this.base.documento(tx, a, documento, true);
+    const job = await tx.trabalho_renderizacao.findFirst({ where: { id, igreja_id: a.igreja_id, versao_id: { in: d.versoes.map(v => v.id) } }, include: { arquivo: true } });
     if (!job) throw new NotFoundException('Artefato não encontrado.');
     return { job, visivel: this.visivel(d, job) };
   }

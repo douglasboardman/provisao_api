@@ -128,6 +128,7 @@ export function htmlDocumento(f: FonteRenderizacao): string {
     *{box-sizing:border-box} body{margin:0;width:${21-m.esquerda-m.direita}cm;font:${c.tamanho_pt}pt/1.45 "${c.fonte}";overflow-wrap:anywhere}
     .regiao img{max-width:100%;max-height:15cm}.regiao table{border-collapse:collapse;width:100%}.regiao th,.regiao td{border:1px solid;padding:3px}.regiao .quebra{break-after:page}.regiao h2,.regiao h3{white-space:pre-wrap}
     .regiao p{margin:0;white-space:pre-wrap;orphans:1;widows:1} header{padding:${espaco('cabecalho')}}footer{padding:${espaco('rodape')}}
+    .regiao hr.separador{width:100%;margin:0 0 .16cm;border:0;border-top:1px solid #797680}
     .rascunho{position:fixed;top:44%;left:12%;font:bold 48pt sans-serif;color:rgba(100,100,100,.13);transform:rotate(-35deg)}
     .signatario{text-align:center;margin:12mm 0 3mm;break-inside:avoid}.signatario span{display:block;width:64mm;border-top:1px solid;margin:0 auto 2mm}
     </style><body><header class="regiao">${cabecalho}</header>
@@ -255,7 +256,7 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
       const cmPx = 96 / 2.54;
       await aplicar(`@page{size:A4;margin:${m.superior + topo/cmPx}cm ${m.direita}cm ${m.inferior + base/cmPx}cm ${m.esquerda}cm} header,footer{display:none}`);
       const corpo = await imprimir();
-      if (!await page.evaluate(() => ['header','footer'].some(tag => document.querySelector(tag)?.textContent?.trim() || document.querySelector(tag + ' img, ' + tag + ' table')))) return corpo;
+      if (!await page.evaluate(() => ['header','footer'].some(tag => document.querySelector(tag)?.textContent?.trim() || document.querySelector(`${tag} :is(img,table,hr)`)))) return corpo;
       await aplicar(`@page{size:A4;margin:0} body>:not(header):not(footer){display:none}
         header,footer{position:fixed;left:${m.esquerda}cm;right:${m.direita}cm}header{top:${m.superior}cm}footer{bottom:${m.inferior}cm}`);
       const regioes = await imprimir();

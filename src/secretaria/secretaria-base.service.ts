@@ -17,6 +17,7 @@ export interface AtorSecretaria extends Partial<Ator> { sub: string; igreja_id: 
 export type Tx = Prisma.TransactionClient;
 export const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 export const dataCivil = (v: string) => new Date(`${v}T00:00:00.000Z`);
+export const estadosConsultaDocumental = ['LEGADA_CONFERIDA', 'APROVADO', 'EXPEDIDO'] as const;
 
 @Injectable()
 export class SecretariaBaseService {
@@ -109,14 +110,15 @@ export class SecretariaBaseService {
     return { ...c, nome: c.orgao.nome, sigla: c.orgao.sigla ?? c.sigla };
   }
 
-  async contextoDeAtas(tx: Tx, ator: AtorSecretaria, id: string) {
+  async contextoDeAtas(tx: Tx, ator: AtorSecretaria, id: string, consultaAmpliada = false) {
     const conta = await this.operador(tx, ator, true);
     const c = await tx.contexto_secretaria.findFirst({ where: { id, igreja_id: ator.igreja_id }, include: { orgao: true } });
     if (!c) throw new NotFoundException('Contexto indisponível.');
     const somenteAtas = !await this.contextoVisivel(tx, c, conta);
-    if (somenteAtas && !(await permissoesAtas(tx, ator.igreja_id, conta.pessoa_id)).get(id)?.ler)
+    const somenteConsultaDocumental = somenteAtas && consultaAmpliada && await this.podeConsultarAcervoConselho(tx, conta);
+    if (somenteAtas && !somenteConsultaDocumental && !(await permissoesAtas(tx, ator.igreja_id, conta.pessoa_id)).get(id)?.ler)
       throw new NotFoundException('Contexto indisponível.');
-    return { contexto: c, somenteAtas };
+    return { contexto: c, somenteAtas: somenteAtas && !somenteConsultaDocumental, somenteConsultaDocumental };
   }
 
   async contextoVisivel(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1] & {
@@ -170,6 +172,13 @@ export class SecretariaBaseService {
       igreja_id: conta.igreja_id, id: { in: [...papeis] }, ativo: true,
       OR: [{ funcao: 'SECRETARIO' }, { codigo: { in: ['SECRETARIO', 'PRIMEIRO_SECRETARIO', 'SEGUNDO_SECRETARIO'] } }],
     }, select: { id: true } });
+  }
+
+  async podeConsultarAcervoConselho(tx: Tx, conta: Conta) {
+    if (!conta.ativo || conta.perfil !== 'COMUM' || !conta.conta_atuacao || !conta.pessoa_id) return false;
+    const conselhos = await tx.contexto_secretaria.findMany({ where: { igreja_id: conta.igreja_id, orgao: { tipo: 'CONSELHO', ativo: true } }, include: { orgao: true } });
+    for (const conselho of conselhos) if (await this.podeEditarAtaLegada(tx, conselho, conta)) return true;
+    return false;
   }
 
   async podeGerirCadastros(tx: Tx, conta: Conta) {
@@ -232,9 +241,16 @@ export class SecretariaBaseService {
     return u;
   }
 
-  async documento(tx: Tx, ator: AtorSecretaria, id: string) {
+  async documento(tx: Tx, ator: AtorSecretaria, id: string, consultaAmpliada = false) {
     const d = await tx.documento.findFirst({ where: { id, igreja_id: ator.igreja_id }, include: { versoes: { orderBy: { numero: 'asc' }, include: { livro: { select: { perfil: true } }, modelo: true, arrolados: true, resolucoes: incluirResolucoes, anexos: { include: { arquivo: { select: { sha256: true, tamanho: true } } } }, deliberacoes: { orderBy: { criado_em: 'asc' }, include: { mesa: { select: { ordem: true, presidente_nome: true, secretario_nome: true } } } } } } } });
     if (!d) throw new NotFoundException('Documento não encontrado nesta igreja.');
+    if (consultaAmpliada && !d.restrito && estadosConsultaDocumental.some(estado => estado === d.estado)) {
+      const { somenteConsultaDocumental } = await this.contextoDeAtas(tx, ator, d.contexto_id, true);
+      if (somenteConsultaDocumental) {
+        const versoes = d.versoes.filter(v => v.congelado_em);
+        if (versoes.some(v => v.numero === d.versao_atual)) return { ...d, versoes };
+      }
+    }
     if (d.tipo === 'ATA') {
       if (d.restrito) {
         if (!(await permissoesAtasDaConta(tx, ator.igreja_id, ator.sub)).get(d.contexto_id)?.ler)

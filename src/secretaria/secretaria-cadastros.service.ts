@@ -19,7 +19,7 @@ import { editorPaginaHabilitado, exigirEditorPagina } from './liberacao-editor';
 import { validarEncadeamento } from './encadeamento';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, json } from './secretaria-base.service';
+import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, estadosConsultaDocumental, json } from './secretaria-base.service';
 import { ocorrencias } from './composicao-pagina';
 import * as dto from './secretaria.dto';
 import { arquivoSemVinculoDeExpedicao, PrivateStorageService } from '../private-storage/private-storage.service';
@@ -75,13 +75,15 @@ export class SecretariaCadastrosService {
 
   resumoContexto(a: AtorSecretaria, contexto_id: string) {
     return this.base.prisma.$transaction(async tx => {
-      const { somenteAtas } = await this.base.contextoDeAtas(tx, a, contexto_id);
+      const { somenteAtas, somenteConsultaDocumental } = await this.base.contextoDeAtas(tx, a, contexto_id, true);
       const restritos = (await this.base.concessoes(tx, a, contexto_id)).some(c => c.pode_consultar_restritos);
       const recorte = { igreja_id: a.igreja_id, contexto_id };
-      const where = { ...recorte, ...(somenteAtas && { tipo: 'ATA' as const }), ...filtroVisibilidadeDocumentos(restritos, await contextosDasAtasRestritas(tx,a.igreja_id,a.sub)) };
+      const where = { ...recorte, ...(somenteAtas && { tipo: 'ATA' as const }), ...filtroVisibilidadeDocumentos(restritos, await contextosDasAtasRestritas(tx,a.igreja_id,a.sub)),
+        ...(somenteConsultaDocumental && { estado: { in: [...estadosConsultaDocumental] }, versoes: { some: { congelado_em: { not: null } } } }) };
       const [documentos, atas, em_edicao, reunioes] = await Promise.all([
         tx.documento.count({ where }), tx.documento.count({ where: { ...where, tipo: 'ATA' } }),
-        tx.documento.count({ where: { ...where, estado: 'EM_EDICAO' } }), somenteAtas ? 0 : tx.reuniao.count({ where: { ...recorte, ...(!restritos && { restrito: false }) } }),
+        somenteConsultaDocumental ? 0 : tx.documento.count({ where: { ...where, estado: 'EM_EDICAO' } }),
+        somenteAtas || somenteConsultaDocumental ? 0 : tx.reuniao.count({ where: { ...recorte, ...(!restritos && { restrito: false }) } }),
       ]);
       return { documentos, atas, em_edicao, reunioes };
     }, { isolationLevel: 'RepeatableRead' });
@@ -130,12 +132,13 @@ export class SecretariaCadastrosService {
       const u = await this.base.operador(tx, a, true);
       const acessoAtas = await permissoesAtas(tx, a.igreja_id, u.pessoa_id);
       const concessoes = await this.base.concessoes(tx, a);
+      const consultaConselho = await this.base.podeConsultarAcervoConselho(tx, u);
       const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: a.igreja_id }, include: { igreja: { select: { nome: true } }, orgao: { select: { nome: true, sigla: true, tipo: true, constituicao: true, ativo: true, tipo_padrao: true, gestao_presidencial: true } } }, orderBy: { orgao: { nome: 'asc' } } });
-      const visiveis = (await Promise.all(contextos.map(async c => ({ c, visivel: await this.base.contextoVisivel(tx, c, u) })))).filter(x => x.visivel || acessoAtas.get(x.c.id)?.ler);
+      const visiveis = (await Promise.all(contextos.map(async c => ({ c, visivel: await this.base.contextoVisivel(tx, c, u) })))).filter(x => x.visivel || consultaConselho || acessoAtas.get(x.c.id)?.ler);
       return Promise.all(visiveis.map(async ({ c: { igreja, ...c }, visivel }) => {
         const grants = visivel ? concessoes.filter(g => g.contexto_id === c.id) : [];
         const podePreparar = visivel && c.orgao.ativo && ((u.perfil === 'COMUM' && (await this.base.papeisContextuais(tx, c, u)).size > 0) || (u.perfil !== 'AUDITOR' && grants.some(g => g.pode_aprovar || g.pode_deliberar)));
-        return { ...c, pode_gerir_modelos: visivel && c.orgao.ativo && (u.perfil === 'ADMINISTRADOR' || await this.base.podeEditarAtaLegada(tx, c, u)), pode_editar_ata_legada: visivel && await this.base.podeEditarAtaLegada(tx, c, u), somente_atas: !visivel, pode_classificar_ata: !!acessoAtas.get(c.id)?.classificar, ...(!visivel && { registro_livro: false }), nome: c.orgao.nome, sigla: c.orgao.sigla ?? c.sigla, por_extenso: contextoPorExtenso(c.orgao.nome, igreja.nome), editor_pagina: editorPaginaHabilitado(c.id), pode_preparar: podePreparar,
+        return { ...c, pode_gerir_modelos: visivel && c.orgao.ativo && (u.perfil === 'ADMINISTRADOR' || await this.base.podeEditarAtaLegada(tx, c, u)), pode_editar_ata_legada: visivel && await this.base.podeEditarAtaLegada(tx, c, u), somente_atas: !visivel && !consultaConselho, somente_consulta_documental: !visivel && consultaConselho, pode_classificar_ata: !!acessoAtas.get(c.id)?.classificar, ...(!visivel && { registro_livro: false }), nome: c.orgao.nome, sigla: c.orgao.sigla ?? c.sigla, por_extenso: contextoPorExtenso(c.orgao.nome, igreja.nome), editor_pagina: editorPaginaHabilitado(c.id), pode_preparar: podePreparar,
           pode_instalar_mesa: c.orgao.ativo && c.tipo === 'ASSEMBLEIA_GERAL' && u.perfil !== 'AUDITOR' && grants.some(g => g.pode_instalar_mesa),
           pode_agendar: podePreparar && await this.base.atuacao.podeAgendar(tx, c, u.pessoa_id),
           pode_aprovar: c.orgao.ativo && u.perfil !== 'AUDITOR' && !!u.pessoa_id && grants.some(g => g.pode_aprovar),
@@ -518,6 +521,8 @@ export class SecretariaCadastrosService {
       await this.base.operador(tx, a);
       const vinculo = rascunho ? await tx.imagem_modelo_rascunho.findFirst({ where: { modelo_id: versao, arquivo_id: arquivo, igreja_id: a.igreja_id }, include: { arquivo: true } }) : await tx.imagem_modelo_documento.findFirst({ where: { versao_id: versao, arquivo_id: arquivo, igreja_id: a.igreja_id }, include: { arquivo: true } });
       if (!vinculo) throw new NotFoundException('Imagem não encontrada nesta versão.');
+      if (!rascunho && (await this.base.contextoDeAtas(tx, a, vinculo.contexto_id, true)).somenteConsultaDocumental)
+        return vinculo.arquivo;
       await this.base.contexto(tx, a, vinculo.contexto_id);
       const conta = await this.base.operador(tx, a), contexto = await this.base.contexto(tx, a, vinculo.contexto_id);
       if (conta.perfil !== 'ADMINISTRADOR' && !await this.base.podeEditarAtaLegada(tx, contexto, conta) && !await tx.modelo_documento_versao.findFirst({ where: { id: versao, igreja_id: a.igreja_id, modelo: { rascunho: null } }, select: { id: true } }))
@@ -529,6 +534,12 @@ export class SecretariaCadastrosService {
 
   async listarModelos(a: AtorSecretaria, contexto: string) {
     return this.base.prisma.$transaction(async tx => {
+      const acesso = await this.base.contextoDeAtas(tx, a, contexto, true);
+      if (acesso.somenteConsultaDocumental) {
+        const publicados = await tx.modelo_documento.findMany({ where: { igreja_id: a.igreja_id, contexto_id: contexto, versoes: { some: {} } },
+          include: { versoes: { orderBy: { numero: 'desc' }, take: 1 } }, orderBy: { nome: 'asc' } });
+        return publicados.map(m => ({ ...m, permissoes: { criar: false, preparar: false }, estado: 'PUBLICADO' }));
+      }
       const c = await this.base.contexto(tx, a, contexto);
       const u = await this.base.operador(tx, a);
       const modelos = await tx.modelo_documento.findMany({ where: { igreja_id: a.igreja_id, contexto_id: contexto }, include: { rascunho: true, versoes: { orderBy: { numero: 'desc' } } }, orderBy: { nome: 'asc' } });
