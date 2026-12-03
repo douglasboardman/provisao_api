@@ -1752,6 +1752,7 @@ model local_reuniao {
   extenso_personalizado String @default("")
   declarativo_personalizado String @default("")
   revisao Int @default(1)
+  excluido_em DateTime?
   igreja igreja @relation(fields: [igreja_id], references: [id], onDelete: Restrict, onUpdate: Restrict)
   reunioes reuniao[] @relation("LocalAgendado")
   realizacoes reuniao[] @relation("LocalEfetivo")

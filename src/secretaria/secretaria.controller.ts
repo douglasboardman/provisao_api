@@ -98,9 +98,13 @@ export class SecretariaController {
   @Get('contextos/:id/resumo')
   @Header('Cache-Control', 'private, no-store')
   resumo(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) { return this.cadastros.resumoContexto(req.user, id); }
+  @Header('Cache-Control', 'private, no-store')
   @Get('locais') locais(@Request() req: RequestSecretaria) { return this.cadastros.listarLocais(req.user); }
   @Post('locais') criarLocal(@Request() req: RequestSecretaria, @Body() b: unknown) { return this.cadastros.salvarLocal(req.user, b); }
   @Patch('locais/:id') editarLocal(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.cadastros.salvarLocal(req.user, b, id); }
+  @Post('locais/:id/excluir')
+  @HttpCode(200)
+  excluirLocal(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.cadastros.excluirLocal(req.user, id, b); }
   @OperacaoContextual()
   @Get('reunioes/:id')
   @Header('Cache-Control', 'private, no-store')

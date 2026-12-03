@@ -74,13 +74,14 @@ const paragrafoComImagem = paragrafo.extend({
 const blocoV2 = z.discriminatedUnion('tipo', blocosComParagrafos(paragrafoComImagem));
 const composicaoV2Base = composicaoBase.extend({
   versao_formato: z.literal(2),
-  pagina: composicaoBase.shape.pagina.extend({ altura_minima_cm: z.strictObject({ cabecalho: cm, rodape: cm }) }),
+  pagina: composicaoBase.shape.pagina.extend({ altura_minima_cm: z.strictObject({ cabecalho: cm, rodape: cm }), numeracao_linhas: z.enum(['continua', 'por_pagina']).optional() }),
   cabecalho: z.array(blocoV2).max(30), corpo: z.array(blocoV2).max(200), rodape: z.array(blocoV2).max(30),
 });
 
 function validarComposicao(valor: z.infer<typeof composicaoBase> | z.infer<typeof composicaoV2Base>, ctx: z.RefinementCtx) {
   const erro = (message: string) => ctx.addIssue({ code: 'custom', message });
   const { margens_cm: m, espacamento_cm } = valor.pagina;
+  if (valor.versao_formato === 2 && valor.pagina.numeracao_linhas && m.esquerda < 1.5) erro('A numeração de linhas requer margem esquerda de pelo menos 1,5 cm.');
   const interno = Object.values(espacamento_cm).reduce((total, e) => total + e.superior + e.inferior, 0);
   const minimos = valor.versao_formato === 2 ? valor.pagina.altura_minima_cm : { cabecalho: 0, rodape: 0 };
   if (m.esquerda + m.direita >= 21 || m.superior + m.inferior + interno + minimos.cabecalho + minimos.rodape >= 29.7) erro('A configuração deve deixar espaço útil na página A4.');

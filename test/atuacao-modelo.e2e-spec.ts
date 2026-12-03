@@ -215,6 +215,40 @@ integration('Atuação institucional por modelo', () => {
   });
   afterAll(async () => { await navegador?.fechar(); if (app) await app.close(); });
 
+  it('permite gerir locais ao secretário e à presidência em exercício', async () => {
+    const p = await db.presidencia_conselho.findFirstOrThrow({ where: { igreja_id: igreja, oficial: { pessoa_id: pPastor } } });
+    const evento = (etapa: string) => request(app.getHttpServer()).post(`/autorizacao/presidencias/${p.id}/${etapa}`)
+      .set('Cookie', cookies.get(secretario)!).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1')
+      .send({ fundamento: 'Conferência do ato de teste' });
+    await evento('encaminhar').expect(201);
+    await evento('conferir').expect(201);
+    const contaPresidente = randomUUID(), contaSecretario = randomUUID();
+    try {
+      for (const [id, pessoa_id] of [[contaPresidente, pPastor], [contaSecretario, pSecretario]]) {
+        const u = await db.usuarios.create({ data: { id, pessoa_id, igreja_id: igreja, perfil: 'COMUM', conta_atuacao: true,
+          nome_usuario: 'Operador de locais', email_login: id + '@example.invalid', senha_hash: 'inutilizavel' } });
+        cookies.set(id, 'provisao_session=' + await app.get(SessionService).create(id, igreja, u.auth_version));
+        const nav = await request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', cookies.get(id)!).expect(200);
+        expect(nav.body.permissoes['locais-reuniao']).toEqual(['view', 'create', 'edit', 'delete']);
+        if (id === contaPresidente) expect(nav.body.permissoes['campos-secretaria']).toEqual([]);
+      }
+      const local = { descritivo: 'Sala de teste da Presidência' };
+      const cadastrado = (await chamada(contaPresidente, 'post', 'locais').send({ local, idempotencia: randomUUID() }).expect(201)).body;
+      const rota = 'locais/' + cadastrado.id;
+      await chamada(contaSecretario, 'patch', rota).send({ local: { ...local, endereco_numero: '20' }, revisao: cadastrado.revisao, idempotencia: randomUUID() }).expect(200);
+      const exclusao = { revisao: cadastrado.revisao + 1, idempotencia: randomUUID() };
+      const auditor = sessoesSemConvite[1];
+      await request(app.getHttpServer()).post('/secretaria/' + rota + '/excluir').set('Cookie', auditor)
+        .set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send(exclusao).expect(403);
+      await chamada(contaPresidente, 'post', rota + '/excluir').send({ ...exclusao, revisao: cadastrado.revisao }).expect(409);
+      const excluido = (await chamada(contaPresidente, 'post', rota + '/excluir').send(exclusao).expect(200)).body;
+      expect((await chamada(contaPresidente, 'post', rota + '/excluir').send(exclusao).expect(200)).body).toEqual(excluido);
+      expect((await chamada(contaSecretario, 'get', 'locais').expect(200)).body).not.toContainEqual(expect.objectContaining({ id: cadastrado.id }));
+    } finally {
+      await db.usuarios.updateMany({ where: { id: { in: [contaPresidente, contaSecretario] } }, data: { ativo: false } });
+    }
+  });
+
   it('aplica o sigilo de ata do Conselho por mandato inclusive na listagem e após reclassificação', async () => {
     const prova = await db.documento_versao.findUniqueOrThrow({ where: { id: ataCargo } });
     const documento = await db.documento.create({ data: { igreja_id: igreja, contexto_id: contextoConselho,
@@ -1273,6 +1307,8 @@ integration('Atuação institucional por modelo', () => {
       expect(valores[campo('DATA_PREVISTA_REUNIAO')]).toMatchObject({valor:futura,origem:{cadastro:'reuniao',registro_id:id,revisao:1}});
       expect(valores[campo('HORARIO_PREVISTO_REUNIAO_POR_EXTENSO')].valor).toBe('dezenove horas e trinta minutos');
       expect(valores[campo('LOCAL_REUNIAO')].valor).toBe('Salão do Conselho');
+      const excluirLocal = () => http('post', 'locais/' + local.id + '/excluir').send({ revisao: local.revisao, idempotencia: randomUUID() });
+      expect((await excluirLocal().expect(409)).body.message).toContain('documento em edição');
       expect(valores[campo('NOME_CONVOCANTE')].origem.registro_id).toBe(pPastor);
       expect(valores[campo('PAUTA_REUNIAO')].valor).toEqual(['Orçamento','Visitas']);
       const pelaFicha = () => http('post','documentos').send({ ...pedido, agendamento:undefined, idempotencia:randomUUID(), versao:{...versao,reuniao_id:id} });
@@ -1312,6 +1348,10 @@ integration('Atuação institucional por modelo', () => {
       const recebida = campo('PAUTA'), horarioEdital = campo('OBSERVACOES'), inicioReal = campo('HORARIO_INICIO_REUNIAO');
       const ata = (await http('post','modelos').send({contexto_id:contexto,nome:'Ata encadeada',tipo:'ATA', finalidade:'ATA_AGO',publicar:true,idempotencia:randomUUID(),configuracao:{...base,atuacao:{criar:['PRESIDENCIA_CONSELHO'],preparar:[],assinar:[]},obrigatorios_biblioteca:[recebida,horarioEdital,inicioReal],antecedentes:[{modelo_id:modelo.id,campos:{[recebida]:campo('PAUTA_REUNIAO'),[horarioEdital]:campo('HORARIO_PREVISTO_REUNIAO_POR_EXTENSO')}}]}}).expect(201)).body;
       const outraReuniao = (await http('post','reunioes').send({...agenda,contexto_id:contexto,idempotencia:randomUUID()}).expect(201)).body.id;
+      await excluirLocal().expect(200);
+      expect((await ler()).versoes[0].conteudo.valores[campo('LOCAL_REUNIAO')].valor).toBe('Salão do Conselho');
+      expect((await http('get',reuniaoRota).expect(200)).body.local_previsto.nome).toBe('Salão do Conselho');
+      await http('post','reunioes').send({...agenda,contexto_id:contexto,idempotencia:randomUUID()}).expect(400);
       const consulta = {modelo_destino:ata.versao_id,reuniao_id:id};
       expect((await http('get','motivadores').query(consulta).expect(200)).body.itens.map(x=>x.versao_id)).toEqual([inicial.id]);
       expect((await http('get','motivadores').query({...consulta,reuniao_id:outraReuniao}).expect(200)).body.itens).toEqual([]);

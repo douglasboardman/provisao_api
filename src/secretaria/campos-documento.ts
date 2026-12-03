@@ -5,7 +5,7 @@ import { mesaVigente } from './mesa-assembleia';
 import { textosDeliberacoes } from './deliberacoes';
 import { numeroPorExtenso } from '../core/numero-por-extenso';
 import { itensCampo, ocorrencias, valoresPaginaSchema, type ValoresPagina } from './composicao-pagina';
-import { camposEndereco, localDeclarado, type LocalDocumental } from './local-reuniao';
+import { camposEndereco, localDoDocumento, type LocalDocumental } from './local-reuniao';
 import { dataCivilNoFuso } from '../orgaos/relogio-igreja';
 import { dataReuniaoPorExtenso } from './data-reuniao';
 import { horariosDaReuniao, horarioCivilPorExtenso } from './horario-reuniao';
@@ -38,7 +38,7 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
   const r = fontes.reuniao, l = fontes.livro;
   const dados = r?.dados as { data: string; inicio?: string; horario_previsto?: string; situacao?: string; local: string; participantes?: { pessoa_id: string }[] } | undefined;
   const efetivos = fontes.previsto ? undefined : v.conteudo.efetivos;
-  const local = fontes.previsto ? r?.local_previsto : localDeclarado(efetivos?.local, r?.local_da_sessao ?? null);
+  const local = localDoDocumento(r, fontes.previsto, efetivos?.local);
   const endereco = local?.endereco;
   const inicioEfetivo = fontes.previsto ? undefined : efetivos?.inicio ?? dados?.inicio;
   const fuso = inicioEfetivo || efetivos?.fim ? await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id }, select: { fuso_iana: true } }) : null;

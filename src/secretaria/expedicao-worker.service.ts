@@ -108,9 +108,6 @@ export class ExpedicaoWorkerService {
       })),
     );
     const saida = await PDFDocument.create();
-    const recibos = await PDFDocument.load(comprovante);
-    const comprovantes = await saida.copyPages(recibos, recibos.getPageIndices());
-    if (!eletronicamente) for (const pagina of comprovantes) saida.addPage(pagina);
     const originais = await PDFDocument.load(faces);
     for (const pagina of await saida.copyPages(originais, originais.getPageIndices())) {
       if (!eletronicamente) {
@@ -120,7 +117,8 @@ export class ExpedicaoWorkerService {
       }
       saida.addPage(pagina);
     }
-    if (eletronicamente) for (const pagina of comprovantes) saida.addPage(pagina);
+    const recibos = await PDFDocument.load(comprovante);
+    for (const pagina of await saida.copyPages(recibos, recibos.getPageIndices())) saida.addPage(pagina);
     const final = Buffer.from(await saida.save());
     return { faces, final };
   }

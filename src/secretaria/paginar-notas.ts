@@ -1,12 +1,14 @@
 // Usado pelo Chromium de impressão e pelo editor. A cópia no outro aplicativo
 // mantém os dois builds independentes. A prova integrada compara os dois arquivos.
 export interface ParteNota { id: string; legenda: string; texto: string }
-export interface FolhaNotas { inicio: number; fim: number; notas: ParteNota[] }
+export interface NumeroLinha { numero: number; centro: number }
+export interface FolhaNotas { inicio: number; fim: number; notas: ParteNota[]; numeros?: NumeroLinha[] }
 export const estiloParteNota = 'margin:0;border-top:1px solid #777;padding:2px 0 0;font-size:10pt;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left'
 
 // Autocontida para também executar por page.evaluate no Chromium da API.
-export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaInicial, alturaDemais = alturaInicial, notas, fluxoImagens = false }: {
-  corpo: HTMLElement | string; medidor: HTMLElement | string; altura: number; alturaDemais?: number; fluxoImagens?: boolean; notas: Record<string, { texto: string }>
+export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaInicial, alturaDemais = alturaInicial, notas, fluxoImagens = false, numeracaoLinhas }: {
+  corpo: HTMLElement | string; medidor: HTMLElement | string; altura: number; alturaDemais?: number; fluxoImagens?: boolean;
+  numeracaoLinhas?: 'continua' | 'por_pagina'; notas: Record<string, { texto: string }>
 }): FolhaNotas[] {
   let altura = alturaInicial
   const corpo = typeof origem === 'string' ? document.querySelector<HTMLElement>(origem)! : origem
@@ -16,10 +18,13 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   const alturaCorpo = caixa.height / escala
   type Linha = { topo: number; base: number; ids: string[]; grupo: number }
   const retangulos: Linha[] = []
+  const texto: Linha[] = []
   let grupo = 0
-  function incluir(rect: DOMRect, id?: string) {
+  function incluir(rect: DOMRect, id?: string, numeravel = false) {
     if (rect.height <= 0) return
-    retangulos.push({ topo: (rect.top - caixa.top) / escala, base: (rect.bottom - caixa.top) / escala, ids: id ? [id] : [], grupo })
+    const faixa = { topo: (rect.top - caixa.top) / escala, base: (rect.bottom - caixa.top) / escala, ids: id ? [id] : [], grupo }
+    retangulos.push(faixa)
+    if (numeracaoLinhas && numeravel) texto.push(faixa)
   }
   const walker = document.createTreeWalker(corpo, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
   const range = document.createRange()
@@ -30,22 +35,32 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
       // A quebra segue a ordem do documento. Sobrescritos e fontes com
       // ascendentes altos podem começar visualmente antes de sua posição Y.
       if (n.classList.contains('quebra')) { grupo++; continue }
-      if (n.dataset.nota || n.tagName === 'IMG' || n.tagName === 'BR' || n.matches('hr.separador') || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
+      if (n.tagName === 'BR') {
+        const pai = n.parentElement
+        const paragrafoVazio = !!numeracaoLinhas && !!pai?.matches('p') && !pai.textContent?.trim()
+        incluir(paragrafoVazio ? pai!.getBoundingClientRect() : n.getBoundingClientRect(), undefined, paragrafoVazio)
+      }
+      else if (n.dataset.nota || n.tagName === 'IMG' || n.matches('hr.separador') || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
     } else if (!n.parentElement?.closest('[data-nota]')) {
       range.selectNodeContents(n)
-      for (const rect of Array.from(range.getClientRects())) incluir(rect)
+      const textoVisivel = !!numeracaoLinhas && !!(n.textContent?.trim() || n.textContent?.includes('\n'))
+      for (const rect of Array.from(range.getClientRects())) incluir(rect, undefined, textoVisivel)
     }
   }
   // Marcas com fontes distintas e o sobrescrito podem ter caixas distintas na mesma linha.
-  retangulos.sort((a, b) => a.grupo - b.grupo || a.topo - b.topo || b.base - a.base)
-  const linhas: Linha[] = []
-  for (const item of retangulos) {
-    const ultima = linhas[linhas.length - 1]
-    if (ultima && item.grupo === ultima.grupo && item.topo < ultima.base - 1) {
-      ultima.base = Math.max(ultima.base, item.base)
-      ultima.ids.push(...item.ids)
-    } else linhas.push(item)
+  function agrupar(caixas: Linha[]) {
+    caixas.sort((a, b) => a.grupo - b.grupo || a.topo - b.topo || b.base - a.base)
+    const linhas: Linha[] = []
+    for (const item of caixas) {
+      const ultima = linhas[linhas.length - 1]
+      if (ultima && item.grupo === ultima.grupo && item.topo < ultima.base - 1) {
+        ultima.base = Math.max(ultima.base, item.base)
+        ultima.ids.push(...item.ids)
+      } else linhas.push({ ...item, ids: [...item.ids] })
+    }
+    return linhas
   }
+  const linhas = agrupar(retangulos)
   const numeros = new Map(Array.from(corpo.querySelectorAll<HTMLElement>('[data-nota]'), (n, i) => [n.dataset.nota!, i + 1]))
   function parte(id: string, texto: string, continuacao: boolean): ParteNota {
     return { id, texto, legenda: numeros.get(id) + (continuacao ? '. (continuação) ' : '. ') }
@@ -114,5 +129,15 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
     else distribuir(novas)
   }
   virar()
+  if (numeracaoLinhas) {
+    let indiceFolha = 0
+    for (const [i, linha] of agrupar(texto).entries()) {
+      const centro = (linha.topo + linha.base) / 2
+      while (indiceFolha < folhas.length - 1 && centro >= folhas[indiceFolha].fim) indiceFolha++
+      const folha = folhas[indiceFolha]
+      const numeros = folha.numeros ??= []
+      numeros.push({ numero: numeracaoLinhas === 'continua' ? i + 1 : numeros.length + 1, centro: centro - folha.inicio })
+    }
+  }
   return folhas
 }

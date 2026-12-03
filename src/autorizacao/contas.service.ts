@@ -219,11 +219,14 @@ export class ContasAutorizacaoService {
       permissoes['notificacoes-oficiais'] = permissoes.oficiais.includes('view') ? ['view'] : [];
       permissoes.secretaria = [];
       permissoes['campos-secretaria'] = [];
+      permissoes['locais-reuniao'] = [];
       if (recursoDaIgreja('secretaria', u.igreja_id)) {
         const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: u.igreja_id }, include: { orgao: true } });
         if ((await Promise.all(contextos.map(c => this.secretaria.contextoVisivel(tx, c, u)))).some(Boolean) ||
           u.pessoa_id && (await permissoesAtas(tx, u.igreja_id, u.pessoa_id)).size) permissoes.secretaria = ['view'];
-        if (await this.secretaria.podeGerirCadastros(tx, u)) permissoes['campos-secretaria'] = ['view', 'create', 'edit'];
+        const gereCadastros = await this.secretaria.podeGerirCadastros(tx, u);
+        if (gereCadastros) permissoes['campos-secretaria'] = ['view', 'create', 'edit'];
+        if (gereCadastros || presidente) permissoes['locais-reuniao'] = ['view', 'create', 'edit', 'delete'];
       } else { permissoes['autorizacoes-financeiras'] = []; }
       if (u.perfil === 'ADMINISTRADOR') permissoes.usuarios.push('create', 'edit', 'delete');
       return { permissoes, dashboard: modelo, perfis_atuacao: perfis.map(p => p.nome) };

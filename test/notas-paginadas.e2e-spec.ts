@@ -42,6 +42,34 @@ describe('saída paginada de notas pela renderização documental', () => {
     };
     expect(implementacao(resolve(editor, '..', arquivo))).toBe(implementacao(resolve(__dirname, '../src/secretaria', arquivo)));
   });
+  it.each(['continua', 'por_pagina'] as const)('numera as linhas impressas do corpo a 0,5 cm da margem (%s)', async modo => {
+    const f = fonte(1, 'Nota em outra região.');
+    const c = f.conteudo.composicao!;
+    const paragrafo = (texto: string) => ({ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [{ tipo: 'texto', texto }] });
+    f.conteudo.composicao = paginaTextoSchema.parse({ ...c, versao_formato: 2, notas: {},
+      pagina: { ...c.pagina, altura_minima_cm: { cabecalho: 0, rodape: 0 }, numeracao_linhas: modo },
+      corpo: [paragrafo('Primeira ' + 'linha de teste com quebra automática. '.repeat(13)), { tipo: 'quebra' },
+        paragrafo('Encerramento'), paragrafo(''), paragrafo('Última linha')],
+    });
+    const xml = execFileSync('pdftotext', ['-bbox', '-', '-'], { input: await gerarPdf(f), encoding: 'utf8' });
+    const folhas = [...xml.matchAll(/<page\b[^>]*>([\s\S]*?)<\/page>/g)].map(p =>
+      [...p[1].matchAll(/<word xMin="([0-9.]+)" yMin="([0-9.]+)" xMax="([0-9.]+)" yMax="([0-9.]+)">([^<]+)<\/word>/g)].map(m => ({
+        texto: m[5], esquerda: Number(m[1]), centro: (Number(m[2]) + Number(m[4])) / 2, direita: Number(m[3]),
+      })),
+    );
+    expect(folhas).toHaveLength(2);
+    const margem = 2 * 72 / 2.54;
+    const numeros = folhas.map(folha => folha.filter(palavra => palavra.direita < margem && /^\d+$/.test(palavra.texto)));
+    expect(numeros[0].length).toBeGreaterThan(1);
+    expect(numeros[0].map(n => Number(n.texto))).toEqual(Array.from({ length: numeros[0].length }, (_, i) => i + 1));
+    const inicio = modo === 'continua' ? numeros[0].length + 1 : 1;
+    expect(numeros[1].map(n => Number(n.texto))).toEqual([inicio, inicio + 1, inicio + 2]);
+    for (const [i, texto] of ['Primeira', 'Encerramento'].entries()) {
+      const palavra = folhas[i].find(p => p.texto === texto)!;
+      expect(Math.abs(palavra.esquerda - numeros[i][0].direita - .5 * 72 / 2.54)).toBeLessThan(1);
+      expect(Math.abs(palavra.centro - numeros[i][0].centro)).toBeLessThan(2);
+    }
+  }, 60000);
   it('respeita a quebra convertida e imprime a nota inserida na célula da página seguinte', async () => {
     const f = fonte(1, 'Nota da tabela.');
     const c = f.conteudo.composicao!;

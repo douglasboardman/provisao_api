@@ -31,6 +31,8 @@ export const estiloLeitura = `
 .leitura-paginada .grupo-lista {display:block;margin-inline-start:1.3em;white-space:pre-line}
 .leitura-paginada .notas-da-folha {position:absolute;bottom:0;left:0;right:0;background:white}
 .leitura-paginada .medidor-notas {position:absolute;visibility:hidden;left:0;right:0;top:0}
+.leitura-paginada .numeros-da-folha {position:absolute;right:calc(100% + .5cm);pointer-events:none;user-select:none}
+.leitura-paginada .numeros-da-folha span {position:absolute;right:0;transform:translateY(-50%);font-size:8pt;line-height:1;white-space:nowrap}
 .leitura-paginada .imagens-fundo,.leitura-paginada .imagens-frente {position:absolute;inset:0;overflow:clip;pointer-events:none}
 .leitura-paginada .imagens-frente {z-index:2}
 .leitura-paginada .imagem-ancorada {display:contents}.leitura-paginada .imagem-marca {display:inline-block;width:0;height:1px;vertical-align:top}
@@ -63,6 +65,7 @@ export async function montarLeitura(
   paginar: typeof paginarNotas,
 ) {
   const { pagina: config, notas, estiloNota } = entrada
+  const numeracaoLinhas = 'numeracao_linhas' in config ? config.numeracao_linhas : undefined
   function elemento(tag: string, classe: string, pai: HTMLElement) {
     const el = document.createElement(tag)
     el.className = classe
@@ -107,7 +110,10 @@ export async function montarLeitura(
     }
     fluxo.querySelectorAll('.quebra').forEach((quebra) => quebra.replaceChildren())
     if (!fluxo.children.length) fluxo.append(document.createElement('p'))
-    fluxo.querySelectorAll('p:empty').forEach((p) => p.append(document.createElement('br')))
+    fluxo.querySelectorAll('p').forEach((p) => {
+      const vazio = numeracaoLinhas && r === 'corpo' && !p.textContent && !p.querySelector('br,img,[data-ocorrencia]')
+      if (!p.hasChildNodes() || vazio) p.append(document.createElement('br'))
+    })
     for (const marcador of fluxo.querySelectorAll<HTMLElement>('[data-ocorrencia]')) {
       const i = imagens.get(marcador.dataset.ocorrencia!)
       if (!i || !entrada.arquivos[i.arquivo_id]) throw Error('Imagem da composição indisponível.')
@@ -125,6 +131,11 @@ export async function montarLeitura(
   const rodapeNotas = elemento('aside', 'notas-da-folha', corpo)
   rodapeNotas.setAttribute('aria-label', 'Notas desta página')
   rodapeNotas.style.bottom = config.espacamento_cm.corpo.inferior + 'cm'
+  const numeros = numeracaoLinhas ? elemento('div', 'numeros-da-folha', corpo) : null
+  if (numeros) {
+    numeros.style.top = config.espacamento_cm.corpo.superior + 'cm'
+    numeros.setAttribute('aria-hidden', 'true')
+  }
   try {
     await Promise.all(Array.from(folha.querySelectorAll('img'), (img) => img.decode()))
   } catch {
@@ -158,7 +169,7 @@ export async function montarLeitura(
     )
   }
   for (let tentativa = 0; tentativa < 12; tentativa++) {
-    paginas = paginar({ corpo: fluxo, medidor, altura, alturaDemais, notas, fluxoImagens: true })
+    paginas = paginar({ corpo: fluxo, medidor, altura, alturaDemais, notas, fluxoImagens: true, numeracaoLinhas })
     const zoom = folha.getBoundingClientRect().width / parseFloat(getComputedStyle(folha).width)
     const proximas = paginas.map((f, n) => {
       notasDaPagina(f)
@@ -181,6 +192,12 @@ export async function montarLeitura(
     corpo.style.setProperty('--inicio-folha', -f.inicio + 'px')
     corpo.style.setProperty('--altura-folha', Math.max(0, f.fim - f.inicio) + 'px')
     notasDaPagina(f)
+    numeros?.replaceChildren(...(f.numeros ?? []).map(n => {
+      const numeroLinha = document.createElement('span')
+      numeroLinha.style.top = n.centro + 'px'
+      numeroLinha.textContent = String(n.numero)
+      return numeroLinha
+    }))
     for (const { no, original } of marcadoresPaginacao) {
       no.data = original.split('{{PAGINACAO}}').join(`Pág. ${numero} de ${paginas.length}`)
     }

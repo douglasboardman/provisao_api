@@ -13,7 +13,7 @@ import { opcoesAtuacao, validarAtuacao, permissoesModelo } from './atuacao-model
 import { createHash, randomUUID } from 'node:crypto';
 import { horariosDaReuniao } from './horario-reuniao';
 import { dataReuniaoPorExtenso } from './data-reuniao';
-import { camposEndereco, locaisDaReuniao, localSchema, retratoLocal, type LocalDocumental } from './local-reuniao';
+import { camposEndereco, locaisDaReuniao, localDoDocumento, localSchema, retratoLocal, type LocalDocumental } from './local-reuniao';
 import { z } from 'zod';
 import { editorPaginaHabilitado, exigirEditorPagina } from './liberacao-editor';
 import { validarEncadeamento } from './encadeamento';
@@ -205,7 +205,7 @@ export class SecretariaCadastrosService {
   async listarLocais(a: AtorSecretaria) {
     return this.base.prisma.$transaction(async tx => {
       await this.base.operador(tx, a);
-      const locais = await tx.local_reuniao.findMany({ where: { igreja_id: a.igreja_id }, orderBy: [{ descritivo: 'asc' }, { id: 'asc' }] });
+      const locais = await tx.local_reuniao.findMany({ where: { igreja_id: a.igreja_id, excluido_em: null }, orderBy: [{ descritivo: 'asc' }, { id: 'asc' }] });
       return locais.map(local => ({ ...local, ...retratoLocal(local) }));
     });
   }
@@ -215,12 +215,53 @@ export class SecretariaCadastrosService {
     const v = dto.validar(id ? schema.extend(dto.revisao) : schema, dados);
     return this.base.comando(a, id ? 'LOCAL_EDITAR' : 'LOCAL_CRIAR', id ?? null, v, async tx => {
       if (id) {
-        const anterior = await tx.local_reuniao.findFirst({ where: { id, igreja_id: a.igreja_id } });
+        const anterior = await tx.local_reuniao.findFirst({ where: { id, igreja_id: a.igreja_id, excluido_em: null } });
         if (!anterior) throw new NotFoundException('Local de reunião não encontrado.');
         this.base.conferirRevisao(anterior.revisao, dto.validar(schema.extend(dto.revisao), dados).revisao);
         return tx.local_reuniao.update({ where: { id }, data: { ...v.local, revisao: { increment: 1 } }, select: { id: true, revisao: true } });
       }
       return tx.local_reuniao.create({ data: { igreja_id: a.igreja_id, ...v.local }, select: { id: true, revisao: true } });
+    });
+  }
+
+  excluirLocal(a: AtorSecretaria, id: string, dados: unknown) {
+    const v = dto.validar(z.strictObject({ ...dto.chave, ...dto.revisao }), dados);
+    return this.base.comando(a, 'LOCAL_EXCLUIR', id, v, async tx => {
+      const local = await tx.local_reuniao.findFirst({ where: { id, igreja_id: a.igreja_id, excluido_em: null }, select: { revisao: true } });
+      if (!local) throw new NotFoundException('Local de reunião não encontrado.');
+      this.base.conferirRevisao(local.revisao, v.revisao);
+      if (await this.localEmUso(tx, a.igreja_id, id)) {
+        throw new ConflictException('Este local é usado como campo em um documento em edição. Desvincule o local ou conclua o documento antes de excluir.');
+      }
+      // Mantém os vínculos de reuniões anteriores e retira o local do cadastro ativo.
+      return tx.local_reuniao.update({ where: { id }, data: { excluido_em: new Date(), revisao: { increment: 1 } }, select: { id: true, revisao: true } });
+    });
+  }
+
+  private async localEmUso(tx: Tx, igreja_id: string, id: string) {
+    const versoes = await tx.documento_versao.findMany({
+      where: { igreja_id, congelado_em: null, documento: { estado: 'EM_EDICAO' }, reuniao: { OR: [{ local_id: id }, { local_efetivo_id: id }] } },
+      select: { numero: true, conteudo: true, documento: { select: { versao_atual: true } },
+        modelo: { select: { tipo: true, finalidade: true, configuracao: true } }, reuniao: { select: {
+          local_cadastrado: true, local_id: true, local_retrato: true, local_efetivo_id: true, local_efetivo_retrato: true, dados: true,
+        } },
+      },
+    });
+    return versoes.some(v => {
+      if (v.numero !== v.documento.versao_atual || !v.modelo || !v.reuniao) return false;
+      const conteudo = dto.conteudoSchema.safeParse(v.conteudo);
+      const config = dto.configuracaoSchema.safeParse(v.modelo.configuracao);
+      if (!conteudo.success || !config.success) return true;
+      const local = localDoDocumento(locaisDaReuniao(v.reuniao), v.modelo.tipo === 'OUTRO' && v.modelo.finalidade === 'CONVOCACAO', conteudo.data.efetivos?.local);
+      if (local?.registro_id !== id) return false;
+      const campos = [...ocorrencias(conteudo.data.composicao).map(uso => uso.campo_id), ...(config.data.obrigatorios_biblioteca ?? [])];
+      return campos.some(campo => {
+        const definicao = config.data.definicoes?.[campo];
+        if (!definicao || conteudo.data.valores?.[campo]?.origem.tipo === 'documento_anterior') return false;
+        const mapa = definicao.mapeamento;
+        return mapa ? mapa.cadastro === 'reuniao' && (mapa.propriedade === 'local' || mapa.propriedade.startsWith('local.'))
+          : definicao.origem === 'local_reuniao' || camposEndereco.some(c => c === definicao.origem);
+      });
     });
   }
 
@@ -230,7 +271,7 @@ export class SecretariaCadastrosService {
     if (anterior && (id ? id === anterior.local_id : nome === anteriorNome))
       return { nome: anteriorNome!, vinculo: {} };
     if (!id) return { nome, vinculo: { local_id: null, local_retrato: Prisma.DbNull } };
-    const local = await tx.local_reuniao.findFirst({ where: { id, igreja_id } });
+    const local = await tx.local_reuniao.findFirst({ where: { id, igreja_id, excluido_em: null } });
     if (!local) throw new BadRequestException('Local de reunião indisponível nesta igreja.');
     return { nome: local.descritivo, vinculo: { local_id: local.id, local_retrato: retratoLocal(local) } };
   }
@@ -685,7 +726,7 @@ export class SecretariaCadastrosService {
   private async localEfetivo(tx: Tx, igreja_id: string, id?: string | null, anterior?: string | null) {
     if (id === undefined || id === anterior) return {};
     if (!id) return { local_efetivo_id: null, local_efetivo_retrato: Prisma.DbNull };
-    const local = await tx.local_reuniao.findFirst({ where: { id, igreja_id } });
+    const local = await tx.local_reuniao.findFirst({ where: { id, igreja_id, excluido_em: null } });
     if (!local) throw new BadRequestException('Local efetivo indisponível nesta igreja.');
     return { local_efetivo_id: id, local_efetivo_retrato: retratoLocal(local) };
   }

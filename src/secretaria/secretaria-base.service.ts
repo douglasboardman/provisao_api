@@ -48,7 +48,8 @@ export class SecretariaBaseService {
     return transacaoComRetentativa(this.prisma, async tx => {
       const operador = await this.operador(tx, ator, operacao === 'SIGILO_ATA');
       if (operador.perfil === 'AUDITOR' && operacao !== 'SIGILO_ATA') throw new ForbiddenException('Perfil de consulta não pode executar comandos.');
-      if ((operacao.startsWith('CAMPO_') || operacao.startsWith('LOCAL_')) && !await this.podeGerirCadastros(tx, operador)) throw new ForbiddenException('Cadastro de campos reservado à Secretaria.');
+      if (operacao.startsWith('CAMPO_') && !await this.podeGerirCadastros(tx, operador)) throw new ForbiddenException('Cadastro de campos reservado à Secretaria.');
+      if (operacao.startsWith('LOCAL_') && !await this.podeGerirLocais(tx, operador)) throw new ForbiddenException('Gestão de locais de reunião reservada à Secretaria, à Presidência ou à Administração.');
       if (['CRIAR_MODELO', 'EDITAR_MODELO', 'SALVAR_RASCUNHO_MODELO', 'PUBLICAR_MODELO', 'VERSIONAR_MODELO'].includes(operacao)) {
         const contextoId = operacao === 'CRIAR_MODELO' ? alvo : (await tx.modelo_documento.findFirst({
           where: { id: alvo ?? '', igreja_id: ator.igreja_id }, select: { contexto_id: true },
@@ -191,6 +192,12 @@ export class SecretariaBaseService {
     const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: conta.igreja_id, orgao: { ativo: true } }, include: { orgao: true } });
     for (const contexto of contextos) if (await this.podeEditarAtaLegada(tx, contexto, conta)) return true;
     return false;
+  }
+
+  async podeGerirLocais(tx: Tx, conta: Conta) {
+    if (await this.podeGerirCadastros(tx, conta)) return true;
+    if (!conta.ativo || conta.perfil !== 'COMUM' || !conta.conta_atuacao || !conta.pessoa_id) return false;
+    return !!await presidenciaSociedades(tx, conta, await hojeDaIgreja(tx, conta.igreja_id));
   }
 
   async exigirEdicaoAtaLegada(tx: Tx, ator: AtorSecretaria, contextoId: string) {

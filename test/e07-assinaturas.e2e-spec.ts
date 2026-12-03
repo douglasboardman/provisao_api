@@ -615,8 +615,10 @@ integration('E07: assinatura e expedição por versão', () => {
     expect(await status(d.id)).toBe('EXPEDIDO');
     expect((await arquivo(d.id, d.base.versao_id, 'scan').expect(200)).body).toEqual(scan);
     const pdf = (await arquivo(d.id, d.base.versao_id, 'final').expect(200)).body;
-    expect(pdfTexto(pdf)).toContain('Comprovante de conferência física');
-    expect(pdfTexto(pdf)).toContain('Digitalização conferida por GESTOR');
+    const paginas = pdfTexto(pdf).split('\f').slice(0, -1);
+    expect(paginas.slice(0, -1)).toEqual(pdfTexto(scan).split('\f').slice(0, -1));
+    expect(paginas.at(-1)).toContain('Comprovante de conferência física');
+    expect(paginas.at(-1)).toContain('Digitalização conferida por GESTOR');
     expect(
       await prisma.assinatura_documento.findMany({
         where: { versao_id: d.base.versao_id },

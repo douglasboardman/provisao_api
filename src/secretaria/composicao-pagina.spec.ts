@@ -95,4 +95,10 @@ describe('contrato de leitura do editor dedicado', () => {
     const outra = comImagem({ ocorrencia_id: '9327fbe6-9a2b-44f1-b2eb-7da57ab5f07c' });
     expect(leituraComposicaoSchema.safeParse({ ...v2, rodape: [outra] }).success).toBe(true);
   });
+  it('preserva a numeração de linhas e exige espaço na margem esquerda', () => {
+    const numerada = { ...v2, pagina: { ...v2.pagina, numeracao_linhas: 'continua' } };
+    expect(leituraComposicaoSchema.parse(JSON.parse(JSON.stringify(numerada)))).toEqual(numerada);
+    expect(leituraComposicaoSchema.safeParse({ ...numerada, pagina: { ...numerada.pagina,
+      margens_cm: { ...numerada.pagina.margens_cm, esquerda: 1 } } }).success).toBe(false);
+  });
 });

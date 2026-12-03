@@ -122,7 +122,7 @@ export class NavegadorSecretaria {
       const paginas = await baixar(registro.getByRole('link', { name: 'Baixar páginas do registro' }));
       expect(createHash('sha256').update(paginas).digest('hex')).toBe(hashDasPaginas);
       await registro.getByRole('button', { name: 'Abrir documento' }).click();
-      const expedido = page.getByRole('link', { name: 'Abrir PDF expedido' });
+      const expedido = page.getByRole('link', { name: 'Abrir PDF expedido', exact: true });
       await page.setViewportSize({ width: 390, height: 844 });
       await expedido.focus();
       const url = await expedido.getAttribute('href');
