@@ -3,7 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { Browser, chromium, Locator, Page } from 'playwright';
 
-export const origemFrontend = 'http://localhost:3001';
+const urlFrontend = new URL(process.env.SECRETARIA_E2E_ORIGEM ?? 'http://localhost:3001');
+if (urlFrontend.protocol !== 'http:' || urlFrontend.hostname !== 'localhost' || urlFrontend.href !== `${urlFrontend.origin}/`) {
+  throw new Error('SECRETARIA_E2E_ORIGEM deve ser uma origem HTTP em localhost.');
+}
+export const origemFrontend = urlFrontend.origin;
 
 export class NavegadorSecretaria {
   private constructor(private readonly browser: Browser) {}
@@ -78,6 +82,7 @@ export class NavegadorSecretaria {
     return this.visitar('/minha-assembleia?acesso=' + acesso, cookie, async (page) => {
       await page.getByRole('button', { name: 'Aprovação e assinaturas' }).click();
       await page.getByLabel('Registro da leitura e da decisão').fill('Revisão lida e aprovada.');
+      await page.getByLabel('Conferi esta revisão do documento').check();
       await page.getByRole('button', { name: 'Registrar decisão coletiva' }).click();
       await page.getByText(/Decisão registrada · APROVADA/).waitFor();
     });
@@ -94,12 +99,11 @@ export class NavegadorSecretaria {
     });
   }
 
-  conferirAcervo(contexto: string, cookie: string, ata: Buffer, hashDasPaginas: string, manifesto: Buffer, compilacao: Buffer) {
+  conferirAcervo(contexto: string, cookie: string, ata: Buffer, hashDasPaginas: string, manifesto: Buffer, compilacao: Buffer, captura?: string) {
     return this.visitar('/secretaria?contexto=' + contexto + '&aba=livros', cookie, async (page) => {
       await page.getByRole('button', { name: 'Consultar livro' }).click();
       const livro = page.getByRole('region', { name: 'Detalhes do livro' });
-      await livro.getByText(/^1 ata efetivada ·/).waitFor();
-      const registro = livro.getByRole('article').filter({ hasText: 'Ata de reunião ordinária' });
+      await livro.getByText('Atas efetivadas', { exact: true }).waitFor();
       async function baixar(link: Locator) {
         const recebimento = page.waitForEvent('download');
         await link.click();
@@ -108,14 +112,25 @@ export class NavegadorSecretaria {
         expect(caminho).toBeTruthy();
         return readFile(caminho!);
       }
-      const paginas = await baixar(registro.getByRole('link', { name: 'Baixar páginas do registro' }));
-      expect(createHash('sha256').update(paginas).digest('hex')).toBe(hashDasPaginas);
       expect(await baixar(livro.getByRole('link', { name: 'Baixar manifesto de fechamento' }))).toEqual(manifesto);
       const copia = await baixar(livro.getByRole('link', { name: 'Baixar compilação para leitura' }));
       const texto = (pdf: Buffer) => execFileSync('pdftotext', ['-layout', '-', '-'], { input: pdf, encoding: 'utf8' });
       expect(texto(copia)).toBe(texto(compilacao));
+      await livro.getByRole('tab', { name: 'Registros', exact: true }).click();
+      const registro = livro.getByRole('region', { name: 'Registros do livro' })
+        .getByRole('listitem').filter({ hasText: 'Ata de reunião ordinária' });
+      const paginas = await baixar(registro.getByRole('link', { name: 'Baixar páginas do registro' }));
+      expect(createHash('sha256').update(paginas).digest('hex')).toBe(hashDasPaginas);
       await registro.getByRole('button', { name: 'Abrir documento' }).click();
-      expect(await baixar(page.getByRole('link', { name: 'Baixar PDF expedido' }))).toEqual(ata);
+      const expedido = page.getByRole('link', { name: 'Abrir PDF expedido' });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expedido.focus();
+      const url = await expedido.getAttribute('href');
+      expect(url).toBeTruthy();
+      const resposta = await page.request.get(url!);
+      expect(resposta.ok()).toBe(true);
+      expect(await resposta.body()).toEqual(ata);
+      if (captura) await page.screenshot({ path: captura, fullPage: true });
     });
   }
 

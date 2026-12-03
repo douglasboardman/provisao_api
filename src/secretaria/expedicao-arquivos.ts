@@ -71,7 +71,7 @@ export class ExpedicaoArquivos {
   async vincularMatriz(tx: Tx, e: Expedicao) {
     if (e.matriz) return { matriz: e.matriz, hash: e.aceite_sha256! };
     const trabalho = await tx.trabalho_renderizacao.findFirst({
-      where: { versao_id: e.versao_id, finalidade: 'MATRIZ_APROVADA', estado: 'CONCLUIDO' },
+      where: { versao_id: e.versao_id, finalidade: 'MATRIZ_APROVADA', estado: 'CONCLUIDO', revisao_documento: { gt: 0 } },
       include: { arquivo: true },
     });
     if (!trabalho?.arquivo) throw new ConflictException('Aguarde a matriz aprovada ficar disponível.');

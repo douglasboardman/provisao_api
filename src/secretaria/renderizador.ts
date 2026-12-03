@@ -18,7 +18,7 @@ export interface FonteRenderizacao {
   tipo: 'ATA' | 'OUTRO'; titulo: string; numero: string; data: string;
   igreja: { nome: string; cidade?: string | null; estado?: string | null; cnpj?: string | null; logradouro?: string | null; numero?: string | null; bairro?: string | null; cep?: string | null; complemento?: string | null };
   conteudo: Conteudo; signatarios: string[]; imagens: Record<string, string>;
-  finalidade?: 'RASCUNHO' | 'MATRIZ_APROVADA';
+  finalidade?: 'RASCUNHO' | 'MATRIZ_APROVADA' | 'RECONSTRUCAO';
   assinaturaSeparada?: boolean;
   assunto?: string;
   resolucoes?: ReturnType<typeof resolucoesParaMatriz>;
@@ -42,7 +42,18 @@ function campoFormatado(f: FonteRenderizacao, chave: string, original: string) {
     default: return valor;
   }
 }
-export function htmlDocumento(f: FonteRenderizacao): string {
+function rodapeImpressao(f: FonteRenderizacao, paginado: boolean) {
+  const endereco = [f.igreja.logradouro, f.igreja.numero, f.igreja.complemento, f.igreja.bairro, f.igreja.cidade, f.igreja.estado, f.igreja.cep].filter(Boolean).join(', ');
+  const paginas = paginado ? 'Pág. <span class="pageNumber"></span> de <span class="totalPages"></span>' : '';
+  return f.livro ? '<span></span>' : f.tipo === 'ATA'
+    ? `<div style="font:10px sans-serif;width:100%;text-align:right;padding:0 20mm">${paginas}</div>`
+    : `<div style="font:9px/1.25 sans-serif;width:100%;text-align:center;padding:0 20mm;overflow-wrap:anywhere">
+        <div>${escape(endereco)}</div><div>${escape(f.igreja.nome)}${f.igreja.cnpj ? ' · CNPJ ' + escape(f.igreja.cnpj) : ''}</div>
+        <div style="display:flex;justify-content:space-between;gap:4mm;text-align:left"><span>${escape(f.titulo)} ${escape(f.numero)}</span><span style="white-space:nowrap">${paginas}</span></div>
+      </div>`;
+}
+
+export function htmlDocumento(f: FonteRenderizacao, previaNaTela = false): string {
   let tamanhoTexto = 0;
   const plano = (s: string) => {
     const resolvido = s.replace(/\{\{([A-Z][A-Z0-9_]{0,79})\}\}/g, (original, chave: string) => {
@@ -94,6 +105,7 @@ export function htmlDocumento(f: FonteRenderizacao): string {
   const estrutura = f.conteudo.estrutura;
   const temAssinaturas = Object.values(estrutura ?? {}).flat().some(b => b.tipo === 'ASSINATURAS');
   const matriz = f.finalidade === 'MATRIZ_APROVADA';
+  const marca = f.finalidade === 'RECONSTRUCAO' ? 'RECONSTRUÇÃO DOCUMENTAL' : 'RASCUNHO';
   const logo = f.logo && imagemLocal.test(f.logo) ? `<img class="logo" src="${f.logo}" alt="">` : '';
   const local = [f.igreja.cidade, f.igreja.estado].filter(Boolean).join('/');
   const apresentacao = !f.livro && f.tipo === 'ATA' && f.perfil ? `<p class="serie">Série ${escape(f.perfil.replaceAll('_', ' '))}${f.registroLivro ? ' · Registro em livro previsto' : ''}</p>` : '';
@@ -133,7 +145,7 @@ export function htmlDocumento(f: FonteRenderizacao): string {
     .signatario{text-align:center;margin:12mm 0 3mm;break-inside:avoid}.signatario span{display:block;width:64mm;border-top:1px solid;margin:0 auto 2mm}
     </style><body><header class="regiao">${cabecalho}</header>
     <main class="regiao">${corpo}${dadosTermo}${htmlResolucoes(f.resolucoes ?? [])}${assinaturas()}</main>
-    <footer class="regiao">${rodape}</footer>${matriz ? '<small>' + escape(f.numero) + ' · Matriz aprovada</small>' : '<div class="rascunho">RASCUNHO</div>'}</body></html>`;
+    <footer class="regiao">${rodape}</footer>${matriz ? '<small>' + escape(f.numero) + ' · Matriz aprovada</small>' : `<div class="rascunho">${marca}</div>`}</body></html>`;
   }
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
@@ -159,7 +171,7 @@ export function htmlDocumento(f: FonteRenderizacao): string {
     .situacao, .serie { font-size: 9pt }
     .dados-livro { break-inside: avoid }
   </style></head><body class="${f.tipo === 'ATA' ? 'ata' : 'correspondencia'}">
-  ${matriz ? '' : '<div class="rascunho">RASCUNHO</div>'}
+  ${matriz ? '' : `<div class="rascunho">${marca}</div>`}
   <header class="institucional">${logo}<strong>${escape(f.igreja.nome)}</strong>${f.contexto ? `<div>${escape(f.contexto)}</div>` : ''}
   ${estrutura ? blocos(estrutura.cabecalho) : ''}</header>
   <h1>${escape(f.titulo)} ${escape(f.numero)}</h1>
@@ -168,7 +180,7 @@ export function htmlDocumento(f: FonteRenderizacao): string {
   ${f.assunto ? `<p><strong>Assunto:</strong> ${escape(f.assunto)}</p>` : ''}
   <main>${dadosTermo}${f.conteudo.teor ? `<p>${texto(f.conteudo.teor)}</p>` : ''}${estrutura ? blocos(estrutura.corpo) : ''}${htmlResolucoes(f.resolucoes ?? [])}</main>
   ${estrutura?.rodape.length ? `<footer>${blocos(estrutura.rodape)}</footer>` : ''}
-  ${temAssinaturas ? '' : assinaturas()}</body></html>`;
+  ${temAssinaturas ? '' : assinaturas()}${previaNaTela && !f.livro && f.tipo === 'OUTRO' ? rodapeImpressao(f, false) : ''}</body></html>`;
 }
 async function comPrazo<T>(operacao: Promise<T>, prazo: number) {
   let timer: NodeJS.Timeout | undefined;
@@ -345,31 +357,33 @@ export function imprimirComprovante(titulo: string, dados: string[], linhas: { n
 }
 
 export const margensConcilio = { superior: 3, direita: 3, inferior: 3, esquerda: 3 };
-export async function gerarPdf(f: FonteRenderizacao): Promise<Buffer> {
-  if (f.livro?.perfil === 'CONCILIO_IPB_2025' && f.conteudo.composicao) {
-    const comp = structuredClone(f.conteudo.composicao);
-    comp.pagina.margens_cm = margensConcilio;
-    f = { ...f, conteudo: { ...f.conteudo, composicao: comp } };
-  }
-  const endereco = [f.igreja.logradouro, f.igreja.numero, f.igreja.complemento, f.igreja.bairro, f.igreja.cidade, f.igreja.estado, f.igreja.cep].filter(Boolean).join(', ');
-  const paginas = 'Pág. <span class="pageNumber"></span> de <span class="totalPages"></span>';
-  const rodape = f.livro ? '<span></span>' : f.tipo === 'ATA'
-    ? `<div style="font:10px sans-serif;width:100%;text-align:right;padding:0 20mm">${paginas}</div>`
-    : `<div style="font:9px/1.25 sans-serif;width:100%;text-align:center;padding:0 20mm;overflow-wrap:anywhere">
-        <div>${escape(endereco)}</div><div>${escape(f.igreja.nome)}${f.igreja.cnpj ? ' · CNPJ ' + escape(f.igreja.cnpj) : ''}</div>
-        <div style="display:flex;justify-content:space-between;gap:4mm;text-align:left"><span>${escape(f.titulo)} ${escape(f.numero)}</span><span style="white-space:nowrap">${paginas}</span></div>
-      </div>`;
+export function aplicarMargensDoLivro(f: FonteRenderizacao): FonteRenderizacao {
+  const comp = f.conteudo.composicao;
+  if (f.livro?.perfil !== 'CONCILIO_IPB_2025' || !comp) return f;
+  const composicao = structuredClone(comp);
+  composicao.pagina.margens_cm = margensConcilio;
+  return { ...f, conteudo: { ...f.conteudo, composicao } };
+}
+
+export async function gerarPdf(fonte: FonteRenderizacao): Promise<Buffer> {
+  const f = aplicarMargensDoLivro(fonte);
   const margin = f.livro?.perfil === 'CONCILIO_IPB_2025'
     ? { top: '30mm', bottom: '30mm', left: '30mm', right: '30mm' }
     : f.tipo === 'ATA'
     ? { top: '25mm', bottom: '22mm', left: '30mm', right: '20mm' }
     : { top: '23mm', bottom: '32mm', left: '20mm', right: '20mm' };
+  const marca = f.finalidade === 'RECONSTRUCAO' ? 'RECONSTRUÇÃO DOCUMENTAL' : 'RASCUNHO';
   const header = f.finalidade === 'MATRIZ_APROVADA' ? '<span></span>' :
-    '<div style="width:100%;text-align:center;color:#666;font:10px sans-serif">RASCUNHO</div>';
-  const pdf = await imprimirHtml(htmlDocumento(f), f.conteudo.composicao ? { preferCSSPageSize: true } : {
-    displayHeaderFooter: true, headerTemplate: header, footerTemplate: rodape, margin,
+    `<div style="width:100%;text-align:center;color:#666;font:10px sans-serif">${marca}</div>`;
+  let pdf = await imprimirHtml(htmlDocumento(f), f.conteudo.composicao ? { preferCSSPageSize: true } : {
+    displayHeaderFooter: true, headerTemplate: header, footerTemplate: rodapeImpressao(f, true), margin,
   }, f.conteudo.composicao, f.imagens);
   if (pdf.length > 10 * 1024 * 1024) throw new Error('PDF excede o limite.');
+  if (f.finalidade === 'RECONSTRUCAO') {
+    const copia = await PDFDocument.load(pdf);
+    for (const folha of copia.getPages()) folha.drawText('RECONSTRUÇÃO DOCUMENTAL', { x: 20, y: 14, size: 9 });
+    pdf = Buffer.from(await copia.save());
+  }
   if (!f.livro?.paginas) return pdf;
   const livro = f.livro;
   const matriz = await PDFDocument.load(pdf);

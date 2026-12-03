@@ -1884,6 +1884,7 @@ model documento_versao {
   data_documento DateTime @db.Date
   conteudo Json
   congelado_em DateTime?
+  conferencia_encaminhada Json?
   fonte_congelada Json?
   documento documento @relation(fields: [documento_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict)
   modelo modelo_documento_versao? @relation(fields: [modelo_versao_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict)
@@ -1928,7 +1929,8 @@ model trabalho_renderizacao {
   versao documento_versao @relation(fields: [versao_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "trabalho_renderizacao_versao_fkey")
   arquivo arquivo_privado? @relation(fields: [arquivo_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict, map: "trabalho_renderizacao_arquivo_fkey")
   solicitante usuarios @relation(fields: [usuario_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
-  @@unique([versao_id, revisao_documento])
+  chave_fonte String @default("") @db.VarChar(72)
+  @@unique([versao_id, revisao_documento, chave_fonte], map: "trabalho_renderizacao_revisao_fonte_key")
   @@unique([arquivo_id])
   @@index([estado, criado_em])
 }
@@ -2027,6 +2029,7 @@ model anexo_documento {
   @@unique([versao_id, arquivo_id])
 }
 model deliberacao_ata {
+  impressao_conferida String? @db.Char(64)
   conferencia_votacao Json?
   acesso_assembleia_id String?
   acesso_assembleia acesso_assembleia? @relation(fields: [acesso_assembleia_id], references: [id], onDelete: Restrict)

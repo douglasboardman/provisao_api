@@ -13,7 +13,7 @@ import { opcoesAtuacao, validarAtuacao, permissoesModelo } from './atuacao-model
 import { createHash, randomUUID } from 'node:crypto';
 import { horariosDaReuniao } from './horario-reuniao';
 import { dataReuniaoPorExtenso } from './data-reuniao';
-import { localSchema, retratoLocal } from './local-reuniao';
+import { camposEndereco, locaisDaReuniao, localSchema, retratoLocal, type LocalDocumental } from './local-reuniao';
 import { z } from 'zod';
 import { editorPaginaHabilitado, exigirEditorPagina } from './liberacao-editor';
 import { validarEncadeamento } from './encadeamento';
@@ -30,20 +30,34 @@ async function fusoDaReuniao(tx: Tx, igreja_id: string) {
   return config?.fuso_iana;
 }
 
-function comDataHora<T extends { data: Date; dados: Prisma.JsonValue }>(reuniao: T, fuso?: string) {
-  const dados = reuniao.dados;
-  const horarios: Prisma.JsonObject = dados && typeof dados === 'object' && !Array.isArray(dados) ? dados : {};
-  return { ...reuniao, ...dataReuniaoPorExtenso(reuniao.data), ...horariosDaReuniao(horarios.inicio, horarios.fim, fuso) };
+function comDataHora<T extends Parameters<typeof locaisDaReuniao>[0] & { data: Date; dados: Prisma.JsonValue }>(reuniao: T, fuso?: string) {
+  const horarios = reuniao.dados as { inicio?: string; fim?: string };
+  const { local_cadastrado, ...registro } = reuniao;
+  return { ...registro, ...locaisDaReuniao(reuniao), ...dataReuniaoPorExtenso(reuniao.data), ...horariosDaReuniao(horarios.inicio, horarios.fim, fuso) };
 }
 
-export function planejamentoDaReuniao(reuniao: { dados: Prisma.JsonValue; local_id: string | null; local_retrato: Prisma.JsonValue; itens_pauta: { descricao: string; proponente_id: string | null }[] }) {
-  const dados = reuniao.dados as unknown as dto.ReuniaoInput;
-  const local = reuniao.local_retrato as ReturnType<typeof retratoLocal> | null;
-  return createHash('sha256').update(JSON.stringify([...(dados.modelo_reuniao_id ? [dados.modelo_reuniao_id,dados.formato,dados.carater,dados.convocacao,dados.primeira_reuniao_id] : []), dados.modalidade, dados.data, dados.horario_previsto, reuniao.local_id, dados.local, local?.endereco_extenso, local?.endereco_declarativo,
-    reuniao.itens_pauta.map(i => [i.descricao, i.proponente_id])])).digest('hex');
+type Planejamento = { dados: Prisma.JsonValue; local_id: string | null; local_retrato: Prisma.JsonValue;
+  local_previsto?: LocalDocumental; itens_pauta: { descricao: string; proponente_id: string | null }[] };
+
+export function planejamentoDaReuniao(r: Planejamento, assinaturaAnterior?: string) {
+  const dados = r.dados as unknown as dto.ReuniaoInput;
+  const retrato = r.local_retrato as ReturnType<typeof retratoLocal> | null;
+  const nome = r.local_previsto?.nome ?? dados.local;
+  const endereco = r.local_previsto ? r.local_previsto.endereco : retrato;
+  const cabecalho = [...(dados.modelo_reuniao_id ? [dados.modelo_reuniao_id, dados.formato, dados.carater, dados.convocacao, dados.primeira_reuniao_id] : []),
+    dados.modalidade, dados.data, dados.horario_previsto, r.local_id, nome];
+  const pauta = r.itens_pauta.map(i => [i.descricao, i.proponente_id]);
+  const hash = (itens: unknown[]) => createHash('sha256').update(JSON.stringify(itens)).digest('hex');
+  // Minutas anteriores registravam só as duas formas por extenso. Confira também o retrato original.
+  if (assinaturaAnterior && camposEndereco.every(k => endereco?.[k] === retrato?.[k])) {
+    const antiga = hash([...cabecalho, endereco?.endereco_extenso, endereco?.endereco_declarativo, pauta]);
+    if (assinaturaAnterior === antiga) return antiga;
+  }
+  return hash([...cabecalho, camposEndereco.map(k => endereco?.[k]), pauta]);
 }
 
 const incluirReuniao = {
+  local_cadastrado: true,
   participantes: true,
   itens_pauta: { orderBy: { ordem: 'asc' }, select: {
     id: true, ordem: true, descricao: true, proponente_id: true, proponente: { select: { nome_completo: true } },
@@ -121,8 +135,10 @@ export class SecretariaCadastrosService {
       return { ...r, mesa_atual_id: mesa?.id ?? null, convocacao_em_curso: emCurso ? { documento_id: emCurso.documento.id, versao_id: emCurso.id, pode_editar: podeEditar } : null,
         convocacoes: editais.map(edital => {
         const fonte = (edital.fonte_congelada as { reuniao?: typeof r } | null)?.reuniao;
+        const assinatura = (edital.conteudo as dto.VersaoInput['conteudo']).planejamento_origem;
         return { versao_id: edital.id, documento_id: edital.documento_id, assunto: edital.assunto,
-          versao: edital.numero, agendamento_alterado: (edital.conteudo as dto.VersaoInput['conteudo']).planejamento_origem ? (edital.conteudo as dto.VersaoInput['conteudo']).planejamento_origem !== planejamentoAtual : fonte?.itens_pauta ? planejamentoDaReuniao(fonte) !== planejamentoAtual : null };
+          versao: edital.numero, agendamento_alterado: assinatura ? planejamentoDaReuniao(r, assinatura) !== assinatura
+            : fonte?.itens_pauta ? planejamentoDaReuniao(fonte) !== planejamentoAtual : null };
       }) };
     });
   }
@@ -892,6 +908,7 @@ export class SecretariaCadastrosService {
     const local = await this.localParaReuniao(tx, a.igreja_id, v.local_id, dadosReuniao.local);
     dadosReuniao.local = local.nome;
     const efetivo = await this.localEfetivo(tx, a.igreja_id, v.local_efetivo_id);
+    if (v.local_efetivo_id) delete dadosReuniao.local_efetivo;
     const instalacaoFormal =
       ['AGO', 'AGE'].includes(dadosReuniao.modalidade) &&
       (!!dadosReuniao.situacao || dadosReuniao.data >= (await hojeDaIgreja(tx, a.igreja_id)));
@@ -970,9 +987,13 @@ export class SecretariaCadastrosService {
       const { itens_pauta, ...dadosReuniao } = v.dados;
       const local = await this.localParaReuniao(tx, a.igreja_id, v.local_id, dadosReuniao.local, r);
       dadosReuniao.local = local.nome;
-      const efetivo = await this.localEfetivo(tx, a.igreja_id, v.local_efetivo_id, r.local_efetivo_id);
-      if (v.local_efetivo_id !== undefined && v.local_efetivo_id !== r.local_efetivo_id)
-        delete dadosReuniao.local_efetivo;
+      const retratoEfetivo = r.local_efetivo_retrato as { descritivo?: string } | null;
+      const textoEfetivo = dadosReuniao.local_efetivo?.trim();
+      const mudouParaTexto = textoEfetivo && textoEfetivo !== retratoEfetivo?.descritivo &&
+        (v.local_efetivo_id === undefined || v.local_efetivo_id === r.local_efetivo_id);
+      const idEfetivo = mudouParaTexto ? null : v.local_efetivo_id;
+      const efetivo = await this.localEfetivo(tx, a.igreja_id, idEfetivo, r.local_efetivo_id);
+      if (idEfetivo) delete dadosReuniao.local_efetivo;
       await tx.reuniao.update({
         where: { id },
         data: {

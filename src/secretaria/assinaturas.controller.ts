@@ -9,6 +9,7 @@ import {
   ParseUUIDPipe,
   Post,
   Req,
+  Query,
   Res,
   UploadedFile,
   UseGuards,
@@ -32,12 +33,12 @@ import { validar } from './secretaria.dto';
 
 type RequestSecretaria = { user: AtorSecretaria };
 const tipos = z.enum(['via', 'final', 'scan', 'manifesto']);
-const arquivos = (res: Response, arquivo: { bytes: Buffer; nome: string }) => {
+const arquivos = (res: Response, arquivo: { bytes: Buffer; nome: string }, inline = false) => {
   const ext = arquivo.nome.split('.').at(-1);
   res.set({
     'Content-Type':
       ext === 'pdf' ? 'application/pdf' : ext === 'json' ? 'application/json' : 'application/octet-stream',
-    'Content-Disposition': `attachment; filename="${arquivo.nome}"`,
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${arquivo.nome}"`,
     'Cache-Control': 'private, no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
@@ -108,9 +109,10 @@ export class AssinaturasController {
     @Param('id', ParseUUIDPipe) id: string,
     @Param('versao', ParseUUIDPipe) versao: string,
     @Param('tipo') tipo: string,
+    @Query('visualizacao') visualizacao: string | undefined,
     @Res() res: Response,
   ) {
-    arquivos(res, await this.servico.baixar(req.user, id, versao, validar(tipos, tipo)));
+    arquivos(res, await this.servico.baixar(req.user, id, versao, validar(tipos, tipo)), tipo === 'final' && visualizacao === 'pdf');
   }
 }
 

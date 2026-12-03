@@ -1,3 +1,4 @@
+import { contextoDocumental, numeroFormatado } from './selecao-documental';
 import { contextosDasAtasRestritas, visibilidadeDocumentosSql } from './visibilidade-documentos';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -74,8 +75,8 @@ export class AtuacaoService {
       WITH versoes AS MATERIALIZED (
         SELECT v.id, d.id AS documento_id, d.contexto_id, v.numero AS versao, (v.numero = d.versao_atual) AS versao_atual,
           d.estado::text AS estado, v.data_documento AS data, v.assunto,
-          COALESCE(v.fonte_congelada #>> '{contexto,nome}', c.nome) AS contexto,
-          COALESCE(v.fonte_congelada->>'numero', '') AS numero,
+          coalesce(${contextoDocumental}, '') AS contexto,
+          coalesce(${numeroFormatado}, '') AS numero,
           v.fonte_congelada #> '{reuniao,participantes}' AS participantes
         FROM documento_versao v
         JOIN documento d ON d.id = v.documento_id

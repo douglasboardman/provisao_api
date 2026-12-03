@@ -101,12 +101,16 @@ export class MinhaAssembleiaController {
   @Post('presencas') presencas(@Req() req: Request, @Body() b: unknown) {
     return this.servico.presencas(this.credencial(req), b);
   }
+  @Post('previa') previa(@Req() req: Request, @Body() b: unknown) { return this.servico.previa(this.credencial(req), b); }
   @Post('salvar') salvar(@Req() req: Request, @Body() b: unknown) {
     return this.servico.salvar(this.credencial(req), b);
   }
   @Post('leitura') leitura(@Req() req: Request, @Body() b: unknown) {
     return this.servico.prepararLeitura(this.credencial(req), b);
   }
+  @Post('conferencia')
+  @Header('Cache-Control', 'private, no-store')
+  conferencia(@Req() req: Request, @Body() b: unknown) { return this.servico.conferencia(this.credencial(req), b); }
   @Post('decidir') decidir(@Req() req: Request, @Body() b: unknown) {
     return this.servico.decidir(this.credencial(req), b);
   }

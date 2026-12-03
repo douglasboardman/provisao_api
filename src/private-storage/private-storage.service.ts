@@ -6,6 +6,7 @@ import { constants } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { verificarSigiloDosAnexos } from '../secretaria/sigilo-anexos';
+import { registrarEventoDocumental } from '../secretaria/operacao-documental';
 import { PrismaService } from 'src/prisma/prisma.service';
 
 interface Actor { sub: string; igreja_id: string }
@@ -13,6 +14,11 @@ interface Arquivo { id: string; igreja_id: string; tamanho: number; sha256: stri
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const LIMIT = 10 * 1024 * 1024;
 export const LIMITE_ARTEFATO_EXPEDICAO = 20 * 1024 * 1024;
+
+function integridadeInvalida() {
+  registrarEventoDocumental('arquivo_integridade_invalida');
+  return new InternalServerErrorException('Integridade do arquivo inválida.');
+}
 
 export const arquivoSemVinculoDeExpedicao = {
   vias_coleta: { none: {} },
@@ -98,14 +104,21 @@ export class PrivateStorageService {
   async readVerified(file: Arquivo): Promise<Buffer> {
     if (!uuid.test(file.id)) throw new NotFoundException('Arquivo não encontrado.');
     const filename = path.join(await this.root(), file.id);
-    const handle = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const handle = await fs.open(filename, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((erro: NodeJS.ErrnoException) => {
+      if (erro.code === 'ENOENT') {
+        registrarEventoDocumental('arquivo_ausente');
+        throw new NotFoundException('O arquivo arquivado está ausente.');
+      }
+      if (erro.code === 'ELOOP') throw integridadeInvalida();
+      throw erro;
+    });
     let data: Buffer;
     try {
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.size !== file.tamanho || stat.size > LIMITE_ARTEFATO_EXPEDICAO) throw new InternalServerErrorException('Integridade do arquivo inválida.');
+      if (!stat.isFile() || stat.size !== file.tamanho || stat.size > LIMITE_ARTEFATO_EXPEDICAO) throw integridadeInvalida();
       data = await handle.readFile();
     } finally { await handle.close(); }
-    if (data.length !== file.tamanho || createHash('sha256').update(data).digest('hex') !== file.sha256) throw new InternalServerErrorException('Integridade do arquivo inválida.');
+    if (data.length !== file.tamanho || createHash('sha256').update(data).digest('hex') !== file.sha256) throw integridadeInvalida();
     return data;
   }
 

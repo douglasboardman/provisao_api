@@ -17,7 +17,7 @@ export interface AtorSecretaria extends Partial<Ator> { sub: string; igreja_id: 
 export type Tx = Prisma.TransactionClient;
 export const json = (v: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 export const dataCivil = (v: string) => new Date(`${v}T00:00:00.000Z`);
-export const estadosConsultaDocumental = ['LEGADA_CONFERIDA', 'APROVADO', 'EXPEDIDO'] as const;
+export const estadosConsultaDocumental = ['LEGADA_CONFERIDA', 'APROVADO', 'EXPEDIDO', 'ANULADO'] as const;
 
 @Injectable()
 export class SecretariaBaseService {
@@ -35,10 +35,14 @@ export class SecretariaBaseService {
   }
 
   async comando(ator: AtorSecretaria, operacao: string, alvo: string | null, dados: { idempotencia: string }, executar: (tx: Tx) => Promise<unknown>, autorizar?: (tx: Tx) => Promise<void>) {
+    const chave = dados.idempotencia.toLowerCase();
+    const entrada = json(dados);
+    const hash = hashAto({ operacao, alvo, dados: entrada });
     const disputaDeChave = (erro: unknown) => {
       if (!(erro instanceof Prisma.PrismaClientKnownRequestError) || erro.code !== 'P2002') return false;
       const colunas = erro.meta?.target;
       return Array.isArray(colunas) && ((colunas.includes('igreja_id') && colunas.includes('chave')) ||
+        (operacao === 'APROVAR' && colunas.includes('livro_id') && colunas.includes('ordem')) ||
         (operacao === 'ASSEMBLEIA_FOLHA' && colunas.includes('reuniao_id') && colunas.includes('versao')));
     };
     return transacaoComRetentativa(this.prisma, async tx => {
@@ -55,7 +59,6 @@ export class SecretariaBaseService {
           throw new ForbiddenException('Gestão de modelos reservada à administração ou à secretaria em exercício neste contexto.');
       }
       await autorizar?.(tx);
-      const chave = dados.idempotencia.toLowerCase(), hash = hashAto({ operacao, alvo, dados });
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${ator.igreja_id + ':secretaria:' + chave}, 0))`;
       const anterior = await tx.comando_secretaria.findUnique({ where: { igreja_id_chave: { igreja_id: ator.igreja_id, chave } } });
       if (anterior) {
@@ -93,7 +96,7 @@ export class SecretariaBaseService {
       }
       const resultado = await executar(tx);
       const r = json(resultado);
-      const comando = await tx.comando_secretaria.create({ data: { igreja_id: ator.igreja_id, usuario_id: ator.sub, chave, operacao, alvo_id: alvo, hash, dados: json(dados), resultado: r } });
+      const comando = await tx.comando_secretaria.create({ data: { igreja_id: ator.igreja_id, usuario_id: ator.sub, chave, operacao, alvo_id: alvo, hash, dados: entrada, resultado: r } });
       await tx.logs_atividades.create({ data: { igreja_id: ator.igreja_id, usuario_id: ator.sub, acao: 'ATUALIZACAO', tabela_afetada: 'comando_secretaria', registro_id: comando.id, dados_novos: { operacao, alvo_id: alvo } } });
       return r;
     }, Prisma.TransactionIsolationLevel.Serializable, disputaDeChave, 7).catch((erro: unknown) => {

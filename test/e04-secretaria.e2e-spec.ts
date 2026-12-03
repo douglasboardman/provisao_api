@@ -24,18 +24,28 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
   const post = (path: string, user = 'secretario') => request(app.getHttpServer()).post(`/secretaria/${path}`).set('Cookie', cookies[user]).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
   const patch = (path: string, user = 'secretario') => request(app.getHttpServer()).patch(`/secretaria/${path}`).set('Cookie', cookies[user]).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
   const get = (path: string, user = 'secretario') => request(app.getHttpServer()).get(`/secretaria/${path}`).set('Cookie', cookies[user]);
-  const reuniaoDados = (data = dia) => ({ restrito: false, modalidade: 'AGO', data, local: 'Templo', inicio: null, fim: null, pauta: 'Assuntos sintéticos', competencia: 'Assembleia geral conforme convocação', universo_informado: 1, quorum_minimo: 1, quorum_conferido: true, fundamento_quorum: 'Presença conferida', resultado: 'Pauta examinada', participantes: [{ pessoa_id: pessoa, presente: true, papeis: ['PRESIDENTE', 'SECRETARIO'] }] });
-  const versao = (modelo = modeloVersao, r: string | null = reuniao): VersaoInput => ({ modelo_versao_id: modelo, reuniao_id: r, motivador_id: null, assunto: 'Ata sintética', data_documento: dia, conteudo: { teor: 'Teor sintético aprovado.', campos: { LOCAL: 'Templo' }, arrolados: [{ pessoa_id: pessoa, papeis: ['PRESIDENTE', 'SECRETARIO'], cargo_id: null, cargos_ids: [], assina: true, obrigatorio: true, responsavel: true, fundamento: 'Escolha da mesa registrada na reunião' }], anexos: [] } });
+  const reuniaoDados = (data = dia) => ({ restrito: false, modalidade: 'AGO', data, local: 'Templo', inicio: data + 'T12:00:00Z', fim: data + 'T13:00:00Z', pauta: 'Assuntos sintéticos', competencia: 'Assembleia geral conforme convocação', universo_informado: 1, quorum_minimo: 1, quorum_conferido: true, fundamento_quorum: 'Presença conferida', resultado: 'Pauta examinada', participantes: [{ pessoa_id: pessoa, presente: true, papeis: ['PRESIDENTE', 'SECRETARIO'] }] });
+  async function planejamento(contexto_id: string) {
+    const modelo = await p.modelo_reuniao.findFirstOrThrow({
+      where: { contexto_id, igreja_id: igreja, configuracao: { path: ['tipo'], equals: 'Ordinária' } },
+      orderBy: { finalidade: 'asc' },
+    });
+    return { modelo_reuniao_id: modelo.id, formato: 'Presencial', carater: 'Regular', convocacao: 'Primeira' };
+  }
+  const versao = (modelo = modeloVersao, r: string | null = reuniao): VersaoInput => ({ modelo_versao_id: modelo, reuniao_id: r, motivador_id: null, assunto: 'Ata sintética', data_documento: dia, conteudo: { teor: 'Teor sintético aprovado.', ...(r && { redator_ata: { pessoa_id: pessoa },
+    efetivos: { inicio: dia + 'T12:00:00Z', fim: dia + 'T13:00:00Z', local: 'Templo', presentes: 1, habilitados_presentes: 1, universo: 1 } }), campos: { LOCAL: 'Templo' }, arrolados: [{ pessoa_id: pessoa, papeis: ['PRESIDENTE', 'SECRETARIO'], cargo_id: null, cargos_ids: [], assina: true, obrigatorio: true, responsavel: true, fundamento: 'Escolha da mesa registrada na reunião' }], anexos: [] } });
   async function criarDoc(v = versao(), restrito = false) {
     return (await post('documentos').send({ contexto_id: contexto, restrito, versao: v, idempotencia: randomUUID() }).expect(201)).body.id as string;
   }
   async function detalhe(id: string) { return (await get(`documentos/${id}`).expect(200)).body; }
+  const conferir = async (id: string, revisao: number, acao: 'aprovar' | 'deliberar') =>
+    (await post(`documentos/${id}/conferencia`, 'gestor').send({ revisao, acao }).expect(201)).body.conferencia;
   async function deliberar(id: string, r = reuniao) {
     const d = await detalhe(id);
-    return post(`documentos/${id}/deliberar`, 'gestor').send({ ...cmd(d.revisao), reuniao_id: r, resultado: 'APROVADA', data: dia }).expect(201);
+    return post(`documentos/${id}/deliberar`, 'gestor').send({ ...cmd(d.revisao), conferencia: await conferir(id, d.revisao, 'deliberar'), reuniao_id: r, resultado: 'APROVADA', data: dia }).expect(201);
   }
   async function encaminhar(id: string) { const d = await detalhe(id); return post(`documentos/${id}/encaminhar`).send(cmd(d.revisao)).expect(201); }
-  async function aprovar(id: string) { const d = await detalhe(id); return post(`documentos/${id}/aprovar`, 'gestor').send(cmd(d.revisao)).expect(201); }
+  async function aprovar(id: string) { const d = await detalhe(id); return post(`documentos/${id}/aprovar`, 'gestor').send({ ...cmd(d.revisao), conferencia: await conferir(id, d.revisao, 'aprovar') }).expect(201); }
   async function processarAte(id: string) {
     const worker = app.get(RascunhosService);
     for (let i = 0; i < 40; i++) {
@@ -52,7 +62,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     p = app.get(PrismaService);
     for (const [id, nome] of [[igreja, 'E04 Alfa'], [outra, 'E04 Beta']]) await p.igreja.create({ data: { id, nome } });
     for (const [id, tenant] of [[pessoa, igreja], [pessoaOutra, outra]]) await p.pessoas.create({ data: { id, igreja_id: tenant, nome_completo: 'Pessoa E04 sintética', data_nascimento: new Date('1980-01-01'), sexo: 'FEMININO' } });
-    for (const [key, id, tenant, perfil] of [['admin', admin, igreja, 'ADMINISTRADOR'], ['secretario', secretario, igreja, 'COMUM'], ['gestor', gestor, igreja, 'COMUM'], ['auditor', auditor, igreja, 'AUDITOR'], ['outra', randomUUID(), outra, 'ADMINISTRADOR']] as const) {
+    for (const [key, id, tenant, perfil] of [['admin', admin, igreja, 'ADMINISTRADOR'], ['secretario', secretario, igreja, 'ADMINISTRADOR'], ['gestor', gestor, igreja, 'ADMINISTRADOR'], ['auditor', auditor, igreja, 'AUDITOR'], ['outra', randomUUID(), outra, 'ADMINISTRADOR']] as const) {
       const u = await p.usuarios.create({ data: { id, igreja_id: tenant, pessoa_id: key === 'gestor' ? pessoa : null, nome_usuario: `E04 ${key}`, email_login: key === 'outra' ? `${admin}@example.invalid` : `${id}@example.invalid`, senha_hash: 'inutilizavel', perfil, ativo: true } });
       cookies[key] = `provisao_session=${await app.get(SessionService).create(id, tenant, u.auth_version)}`;
     }
@@ -66,13 +76,13 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await request(app.getHttpServer()).get('/secretaria/contextos').expect(401);
     await request(app.getHttpServer()).post('/secretaria/contextos').set('Cookie', cookies.admin).send({}).expect(403);
     const c = { tipo: 'ASSEMBLEIA_GERAL', nome: 'Assembleia Geral', sigla: 'AG', idempotencia: randomUUID() };
-    await post('contextos').send(c).expect(403);
+    await post('contextos', 'auditor').send(c).expect(403);
     const resposta = await post('contextos', 'admin').send(c).expect(201); contexto = resposta.body.id;
     expect((await post('contextos', 'admin').send(c).expect(201)).body).toEqual(resposta.body);
     await post('contextos', 'admin').send({ ...c, sigla: 'OUTRA' }).expect(409);
     contextoOutra = (await post('contextos', 'outra').send({ ...c, idempotencia: randomUUID() }).expect(201)).body.id;
     const grant = { contexto_id: contexto, usuario_id: gestor, inicio: '2020-01-01', pode_aprovar: true, pode_deliberar: true, pode_consultar_restritos: true, autoridade: 'Conselho', evidencia: 'Ato externo conferido', idempotencia: randomUUID() };
-    await post('competencias', 'gestor').send(grant).expect(403);
+    await post('competencias', 'auditor').send(grant).expect(403);
     await post('competencias', 'outra').send(grant).expect(404);
     await post('competencias', 'admin').send(grant).expect(201);
     const lista = await get('contextos', 'admin').expect(200);
@@ -84,6 +94,10 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
 
   it('valida cargos existentes no contexto; cria e versiona modelos imutáveis', async () => {
     config.atuacao = { criar: [await habilitarAutorDeTeste(p, igreja, secretario), await habilitarAutorDeTeste(p, igreja, gestor)], preparar: [], assinar: [] };
+    const preparador = await p.usuarios.findUniqueOrThrow({ where: { id: secretario } });
+    await p.competencia_secretaria.create({ data: { igreja_id: igreja, contexto_id: contexto, usuario_id: secretario,
+      pessoa_id: preparador.pessoa_id!, registrado_por_id: admin, inicio: new Date('2020-01-01'),
+      pode_aprovar: false, pode_deliberar: true, pode_consultar_restritos: false, autoridade: 'Assembleia', evidencia: 'Preparação no ensaio' } });
     const entrada = { contexto_id: contexto, nome: 'Ata assembleia', tipo: 'ATA', finalidade: 'ATA_AGO', configuracao: config, idempotencia: randomUUID() };
     await post('modelos').send({ publicar: true, ...entrada, configuracao: { ...config, cargos_obrigatorios: [randomUUID()] } }).expect(400);
     await post('modelos', 'auditor').send({ ...entrada, publicar: true }).expect(403);
@@ -94,7 +108,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
 
   it('isola a biblioteca, publica as definições e conserva o significado de cada versão', async () => {
     const campo = { nome: 'Pauta do edital', tipo: 'texto', origem: 'manual', multiplo: true, idempotencia: randomUUID() };
-    await post('campos','gestor').send(campo).expect(403);
+    await post('campos','auditor').send(campo).expect(403);
     const { body: criado } = await post('campos').send(campo).expect(201);
     expect((await post('campos').send(campo).expect(201)).body.id).toBe(criado.id);
     const bibliotecaExterna = (await get('campos','outra').expect(200)).body;
@@ -125,7 +139,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     const id = await criarDoc(v);
     await post('documentos/'+id+'/encaminhar').send(cmd(1)).expect(400);
     v.conteudo.composicao = (await detalhe(id)).versoes[0].conteudo.composicao;
-    v.conteudo.valores = { [criado.id]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: ['A','B','C'] } };
+    v.conteudo.valores = { [criado.id]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: ['Ação','Bênçãos','Contribuição'] } };
     const cruzada = structuredClone(v);
     cruzada.conteudo.valores![bibliotecaExterna[0].id] = v.conteudo.valores[criado.id];
     await patch('documentos/'+id).send({ versao: cruzada, revisao: 1, idempotencia: randomUUID() }).expect(400);
@@ -141,7 +155,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     expect(await processarAte(job.id)).toMatchObject({ estado: 'CONCLUIDO' });
     const pdf = await get('documentos/'+id+'/rascunhos/'+job.id+'/arquivo').expect(200);
     const texto = execFileSync('pdftotext', ['-layout','-','-'], { input: pdf.body, encoding: 'utf8' });
-    expect(texto).toMatch(/1\.\s+A[\s\S]*2\.\s+B[\s\S]*3\.\s+C/);
+    expect(texto).toMatch(/1\.\s+Ação[\s\S]*2\.\s+Bênçãos[\s\S]*3\.\s+Contribuição/);
   }, 60000);
 
   it('ordena o contexto pela data da versão atual antes de paginar e desempata por id', async () => {
@@ -196,7 +210,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
   });
 
   it('registra reunião e mesa sem duplicar pessoa; detecta conflito e rejeita presença cruzada', async () => {
-    const entrada = { contexto_id: contexto, dados: reuniaoDados(), idempotencia: randomUUID() };
+    const entrada = { contexto_id: contexto, dados: { ...reuniaoDados(), ...await planejamento(contexto) }, idempotencia: randomUUID() };
     await post('reunioes').send({ ...entrada, dados: { ...entrada.dados, participantes: [...entrada.dados.participantes, entrada.dados.participantes[0]] } }).expect(400);
     await post('reunioes').send({ ...entrada, dados: { ...entrada.dados, participantes: [{ pessoa_id: pessoaOutra, presente: true, papeis: ['PRESIDENTE'] }] } }).expect(400);
     reuniao = (await post('reunioes').send(entrada).expect(201)).body.id;
@@ -210,7 +224,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await post('modelos').send({ publicar: true, contexto_id: contexto, nome: 'Edital para agendamento', tipo: 'OUTRO', finalidade: 'CONVOCACAO', configuracao: config, idempotencia: randomUUID() }).expect(201);
     const local = await p.local_reuniao.create({ data: { igreja_id: igreja, descritivo: 'Salão de reunião' } });
     const itens = ['Contas', 'Projeto', 'Informes'].map((descricao, i) => ({ descricao, proponente_id: i === 1 ? pessoa : null }));
-    const dados = { restrito: false, situacao: 'AGENDADA', data: '2027-05-10', modalidade: 'AGO', horario_previsto: '19:00', itens_pauta: itens };
+    const dados = { ...await planejamento(contexto), restrito: false, situacao: 'AGENDADA', data: '2027-05-10', modalidade: 'AGO', horario_previsto: '19:00', itens_pauta: itens };
     const payload = { contexto_id: contexto, local_id: local.id, dados, idempotencia: randomUUID() };
     const criado = (await post('reunioes').send(payload).expect(201)).body;
     expect((await post('reunioes').send(payload).expect(201)).body.id).toBe(criado.id);
@@ -522,7 +536,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await patch(`documentos/${aprovado}`).send({ revisao: d.revisao, versao: versao(), idempotencia: randomUUID() }).expect(400);
     await expect(p.documento_versao.update({ where: { id: aprovadoVersao }, data: { assunto: 'Adulteração' } })).rejects.toThrow();
     await expect(p.arrolado_documento.updateMany({ where: { versao_id: aprovadoVersao }, data: { assina: false } })).rejects.toThrow();
-    await patch(`reunioes/${reuniao}`).send({ revisao: 1, dados: reuniaoDados(), idempotencia: randomUUID() }).expect(400);
+    await patch(`reunioes/${reuniao}`).send({ revisao: 1, dados: reuniaoDados(), idempotencia: randomUUID() }).expect(409);
     await post(`documentos/${aprovado}/assinar`).send({}).expect(404);
     await post(`documentos/${aprovado}/expedir`).send({}).expect(404);
     await expect(p.documento.update({ where: { id: aprovado }, data: { estado: 'EXPEDIDO' } })).rejects.toThrow();
@@ -536,8 +550,13 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await encaminhar(aprovado);
     novo = await detalhe(aprovado);
     await post(`documentos/${aprovado}/aprovar`, 'gestor').send(cmd(novo.revisao)).expect(400);
-    const posterior = (await post('reunioes').send({ contexto_id: contexto, dados: reuniaoDados('2026-02-01'), idempotencia: randomUUID() }).expect(201)).body.id;
-    await post(`documentos/${aprovado}/deliberar`, 'gestor').send({ ...cmd(novo.revisao), reuniao_id: posterior, resultado: 'APROVADA', data: '2026-02-01' }).expect(201);
+    const dadosPosteriores = reuniaoDados('2026-02-01');
+    const escopo = { igreja_id: igreja, contexto_id: contexto };
+    const posterior = (await p.reuniao.create({ data: { ...escopo, data: new Date(dadosPosteriores.data),
+      modalidade: dadosPosteriores.modalidade, dados: dadosPosteriores } })).id;
+    await p.participante_reuniao.create({ data: { ...escopo, reuniao_id: posterior,
+      ...dadosPosteriores.participantes[0], retrato: { nome: 'Pessoa E04 sintética' } } });
+    await post(`documentos/${aprovado}/deliberar`, 'gestor').send({ ...cmd(novo.revisao), conferencia: await conferir(aprovado, novo.revisao, 'deliberar'), reuniao_id: posterior, resultado: 'APROVADA', data: '2026-02-01' }).expect(201);
     novo = await detalhe(aprovado);
     await patch(`documentos/${aprovado}`).send({ revisao: novo.revisao, versao: { ...versao(), assunto: 'Texto alterado depois da deliberação' }, idempotencia: randomUUID() }).expect(200);
     await encaminhar(aprovado); novo = await detalhe(aprovado);
@@ -559,7 +578,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     const carta = await criarDoc(versao(outro, null)); await encaminhar(carta);
     expect((await detalhe(carta)).numero).toBe(1);
     await p.contador_documento.create({ data: { igreja_id: igreja, contexto_id: contexto, tipo: 'ATA', perfil: 'ATA_PADRAO', ano: 2025, ultimo: 999 } });
-    const v = versao(); v.data_documento = '2025-12-01'; v.reuniao_id = (await post('reunioes').send({ contexto_id: contexto, dados: reuniaoDados('2025-12-01'), idempotencia: randomUUID() }).expect(201)).body.id;
+    const v = versao(); v.data_documento = '2025-12-01'; v.reuniao_id = (await post('reunioes').send({ contexto_id: contexto, dados: { ...reuniaoDados('2025-12-01'), ...await planejamento(contexto) }, idempotencia: randomUUID() }).expect(201)).body.id;
     const mil = await criarDoc(v); await encaminhar(mil); expect((await detalhe(mil)).numero).toBe(1000);
   });
 
@@ -583,7 +602,18 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
       const conf = { ...config, atuacao: { criar: [cargo.id], preparar: [], assinar: [] }, contexto: 'ORGAO', tipos_orgao: [tipo], constituicoes: [orgao.constituicao], cargos_obrigatorios: [cargo.id] };
       await post('modelos').send({ publicar: true, contexto_id: c, nome: 'Ata órgão', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: conf, idempotencia: randomUUID() }).expect(201);
       await post('modelos').send({ publicar: true, contexto_id: c, nome: 'Ata incompatível', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...conf, constituicoes: tipo === 'UNIDADE_MINISTERIAL' ? ['OFICIAL'] : ['DESIGNACAO'] }, idempotencia: randomUUID() }).expect(400);
-      await post('reunioes').send({ contexto_id: c, dados: { ...reuniaoDados(), modalidade: 'ORDINARIA' }, idempotencia: randomUUID() }).expect(201);
+      const u = await p.usuarios.findUniqueOrThrow({ where: { id: secretario } });
+      await p.competencia_secretaria.create({ data: { contexto_id: c, igreja_id: igreja, usuario_id: secretario,
+        pessoa_id: u.pessoa_id!, registrado_por_id: admin, inicio: new Date('2020-01-01'), pode_aprovar: false, pode_deliberar: true,
+        pode_consultar_restritos: false, autoridade: 'Gestão', evidencia: 'Competência de preparação no ensaio' } });
+      const modelo = await p.modelo_reuniao.create({ data: { igreja_id: igreja, contexto_id: c,
+        finalidade: 'Reunião de homologação', configuracao: { tipo: 'Ordinária', natureza: 'Administrativa', obrigatoria: false,
+          periodicidade: 'Conforme a necessidade', referencia: 'Integrantes do órgão/unidade', orgaos_participantes: [],
+          primeira: 'Qualquer número', segunda: 'Não prevista', antecedencia_dias: null, intervalo_minutos: null, minimo_anual: null,
+          fundamentacao: 'Regimento de homologação', colegiado: 'Colegiado', observacao: '' } } });
+      const dados = { ...reuniaoDados(), modalidade: 'ORDINARIA', modelo_reuniao_id: modelo.id, formato: 'Presencial',
+        carater: 'Regular', convocacao: 'Primeira' };
+      await post('reunioes').send({ contexto_id: c, dados, idempotencia: randomUUID() }).expect(201);
     }
     await post('modelos').send({ publicar: true, contexto_id: contextos[0], nome: 'Cargo cruzado', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...config, contexto: 'ORGAO', tipos_orgao: ['CONSELHO'], constituicoes: ['OFICIAL'], cargos_obrigatorios: [cargos[1]] }, idempotencia: randomUUID() }).expect(400);
   });
@@ -649,7 +679,10 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
       v.conteudo.valores = { [modelo === alternativo.versao_id ? atividades : pauta]: { tipo: 'texto', multiplo: true, valor: itens, origem: { tipo: 'manual' }, ajustado_manualmente: true } };
       if (comData) v.conteudo.valores[data] = { tipo: 'data', multiplo: false, valor: '2026-01-09', origem: { tipo: 'manual' }, ajustado_manualmente: true };
       const d = await p.documento.create({ data: { igreja_id: igreja, contexto_id: contexto, tipo: 'OUTRO', perfil: 'CORRESPONDENCIA', estado: 'EXPEDIDO', restrito, ...(numero && { numero, ano: 2026, sigla: 'AG' }),
-        versoes: { create: { modelo_versao_id: modelo, reuniao_id: reuniao, numero: 1, assunto, data_documento: new Date(dia), conteudo: JSON.parse(JSON.stringify(v.conteudo)), congelado_em: new Date() } } }, include: { versoes: true } });
+        versoes: { create: { modelo_versao_id: modelo, reuniao_id: reuniao, numero: 1, assunto, data_documento: new Date(dia), conteudo: JSON.parse(JSON.stringify(v.conteudo)), congelado_em: new Date(), fonte_congelada: {
+          titulo_modelo: modelo === m.versao_id ? edital.nome : 'Edital adicional', contexto: { nome: 'Assembleia Geral' },
+          numero: numero ? numero + '/2026/AG' : 'Sem número reservado',
+        } } } }, include: { versoes: true } });
       return { documento: d.id, id: d.versoes[0].id };
     }
     const primeiro = await exemplar('Edital E4 ordinário', ['Abertura','Relatório','Eleição'], false, true, m.versao_id, 9876);
@@ -702,7 +735,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     expect(texto).toContain('Assunto próprio da ata');
     expect(texto).not.toMatch(/Recepcionado|Ajustado manualmente|Campo local do modelo/i);
     const retificacao = versao(m.versao_id,reuniao);
-    retificacao.conteudo = { ...retificacao.conteudo, teor: '', composicao: configuracao.composicao_padrao,
+    retificacao.conteudo = { ...retificacao.conteudo, redator_ata: undefined, efetivos: undefined, teor: '', composicao: configuracao.composicao_padrao,
       valores: { [pauta]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: ['Pauta retificada'] } } };
     const liberacao = process.env.SECRETARIA_EDITOR_PAGINA_CONTEXTOS;
     try {
@@ -739,7 +772,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await post('documentos', 'gestor').send({ contexto_id: contexto, restrito: true, versao: v, idempotencia: randomUUID() }).expect(403);
     const carta = (await post('modelos').send({ contexto_id: contexto, nome: 'Correspondência reservada', tipo: 'OUTRO', finalidade: 'CARTA',
       configuracao: { ...config, perfil: 'CORRESPONDENCIA', registro_livro: false }, publicar: true, idempotencia: randomUUID() }).expect(201)).body;
-    const entradaRestrita = { contexto_id: contexto, restrito: true, versao: { ...v, modelo_versao_id: carta.versao_id, reuniao_id: null }, idempotencia: randomUUID() };
+    const entradaRestrita = { contexto_id: contexto, restrito: true, versao: { ...v, modelo_versao_id: carta.versao_id, reuniao_id: null, conteudo: { ...v.conteudo, redator_ata: undefined, efetivos: undefined } }, idempotencia: randomUUID() };
     const id = (await post('documentos', 'gestor').send(entradaRestrita).expect(201)).body.id;
     const d = (await get(`documentos/${id}`, 'gestor').expect(200)).body;
     for (const user of ['secretario', 'admin', 'auditor', 'outra']) {
@@ -750,7 +783,9 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     }
     const link = `documentos/${id}/versoes/${d.versoes[0].id}/anexos/${upload.body.id}`;
     const anexo = await get(link, 'gestor').expect(200); expect(anexo.headers['content-type']).toContain('application/octet-stream');
-    const logs = await request(app.getHttpServer()).get('/logs').set('Cookie', cookies.auditor).expect(200); expect(JSON.stringify(logs.body)).not.toContain(id);
+    await request(app.getHttpServer()).get('/logs').set('Cookie', cookies.auditor).expect(403);
+    const logs = await request(app.getHttpServer()).get('/logs').set('Cookie', cookies.admin).expect(200);
+    expect(JSON.stringify(logs.body)).not.toContain(id);
     await expect(p.anexo_documento.create({ data: { igreja_id: outra, contexto_id: contextoOutra, versao_id: d.versoes[0].id, arquivo_id: upload.body.id, nome: 'cruzado' } })).rejects.toThrow();
     const rascunho = await post(`documentos/${id}/rascunhos`, 'gestor').send({ revisao: 1 }).expect(201);
     expect(await processarAte(rascunho.body.id)).toMatchObject({ estado: 'CONCLUIDO' });

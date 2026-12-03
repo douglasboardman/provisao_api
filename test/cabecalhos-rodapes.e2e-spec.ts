@@ -373,7 +373,8 @@ integration('Cabeçalhos e rodapés: HTTP e PostgreSQL real', () => {
     // Competência explícita apenas no banco descartável; o espelho não recebe privilégios.
     await api(admin, 'post', 'competencias').send({ idempotencia: randomUUID(), contexto_id: conselho, usuario_id: comum,
       inicio: '2026-01-01', pode_aprovar: true, pode_deliberar: false, pode_consultar_restritos: false, autoridade: 'Ensaio descartável', evidencia: 'Conferência de matriz' }).expect(201);
-    await api(comum, 'post', caminho + '/aprovar').send({ ...comando(d.revisao), autoridade: 'Conselho de ensaio', evidencia: 'Conferência de homologação', modalidade: 'FISICA' }).expect(r => { if (r.status !== 201) throw Error(JSON.stringify(r.body)); }).expect(201);
+    const prova = (await api(comum, 'post', caminho + '/conferencia').send({ revisao: d.revisao, acao: 'aprovar' }).expect(201)).body.conferencia;
+    await api(comum, 'post', caminho + '/aprovar').send({ conferencia: prova, ...comando(d.revisao), autoridade: 'Conselho de ensaio', evidencia: 'Conferência de homologação', modalidade: 'FISICA' }).expect(r => { if (r.status !== 201) throw Error(JSON.stringify(r.body)); }).expect(201);
     d = (await api(secretario, 'get', caminho).expect(200)).body;
     expect(d.estado).toBe('APROVADO');
     const congelada = d.versoes[0].fonte_congelada;

@@ -39,3 +39,41 @@ export function retratoLocal(local: local_reuniao) {
   return { descritivo, endereco_logradouro, endereco_numero, endereco_complemento, endereco_bairro,
     endereco_cep, endereco_cidade, endereco_uf, endereco_extenso, endereco_declarativo };
 }
+
+type RetratoLocal = ReturnType<typeof retratoLocal>;
+export type LocalDocumental = {
+  nome: string;
+  endereco: RetratoLocal | null;
+  origem: 'cadastro_previsto' | 'texto_previsto' | 'registro_efetivo' | 'texto_efetivo' | 'registro_historico';
+  registro_id: string | null;
+  revisao?: number;
+};
+
+export function localDeclarado(texto: string | undefined, registrado: LocalDocumental | null): LocalDocumental | null {
+  const nome = texto?.trim();
+  if (!nome || nome === registrado?.nome) return registrado;
+  return { nome, endereco: null, origem: 'texto_efetivo', registro_id: null };
+}
+
+export function locaisDaReuniao(r: {
+  local_cadastrado: local_reuniao | null; local_id: string | null; local_retrato: unknown;
+  local_efetivo_id: string | null; local_efetivo_retrato: unknown; dados: unknown;
+}) {
+  const dados = r.dados as { local: string; local_efetivo?: string; inicio?: string; situacao?: string };
+  const cadastro = r.local_cadastrado;
+  const local_previsto: LocalDocumental = cadastro
+    ? { nome: cadastro.descritivo, endereco: retratoLocal(cadastro), origem: 'cadastro_previsto', registro_id: cadastro.id, revisao: cadastro.revisao }
+    : { nome: dados.local, endereco: null, origem: 'texto_previsto', registro_id: null };
+  const efetivo = r.local_efetivo_retrato as RetratoLocal | null;
+  let local_da_sessao: LocalDocumental | null = efetivo && {
+    nome: efetivo.descritivo, endereco: efetivo, origem: 'registro_efetivo', registro_id: r.local_efetivo_id,
+  };
+  local_da_sessao = localDeclarado(dados.local_efetivo, local_da_sessao);
+  // Nas reuniões anteriores ao agendamento, o local e a abertura eram registrados juntos.
+  if (!local_da_sessao && !dados.situacao && dados.inicio && dados.local) {
+    const historico = r.local_retrato as RetratoLocal | null;
+    const endereco = historico?.descritivo === dados.local ? historico : null;
+    local_da_sessao = { nome: dados.local, endereco, origem: 'registro_historico', registro_id: endereco ? r.local_id : null };
+  }
+  return { local_previsto, local_da_sessao };
+}

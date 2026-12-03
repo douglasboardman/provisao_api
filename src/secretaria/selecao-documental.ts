@@ -8,37 +8,50 @@ export const tabelasDocumentais = Prisma.sql`
   JOIN documento d ON d.id = v.documento_id AND d.igreja_id = v.igreja_id
   JOIN contexto_secretaria c ON c.id = d.contexto_id AND c.igreja_id = d.igreja_id`;
 
+const versaoHistorica = Prisma.sql`(v.congelado_em IS NOT NULL OR v.fonte_congelada IS NOT NULL)`;
+
+export const contextoDocumental = Prisma.sql`CASE WHEN ${versaoHistorica}
+  THEN v.fonte_congelada #>> '{contexto,nome}' ELSE c.nome END`;
+
+export const tituloModeloHistorico = Prisma.sql`coalesce(v.fonte_congelada->>'titulo_modelo',
+    v.fonte_congelada #>> '{renderizacao,fonte,titulo}',
+    (SELECT t.fonte #>> '{fonte,titulo}' FROM trabalho_renderizacao t
+      WHERE t.versao_id = v.id AND t.igreja_id = v.igreja_id
+        AND t.finalidade = 'MATRIZ_APROVADA' AND t.revisao_documento > 0
+      ORDER BY t.revisao_documento DESC LIMIT 1))`;
+
 export const dataReuniaoAta = Prisma.sql`CASE WHEN d.tipo = 'ATA' THEN
-  CASE WHEN v.reuniao_id IS NULL THEN
-    CASE WHEN (v.fonte_congelada #>> '{legado,reuniao,data}') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-      THEN v.fonte_congelada #>> '{legado,reuniao,data}' END
+  CASE WHEN ${versaoHistorica} THEN coalesce(
+    substring(v.fonte_congelada #>> '{legado,reuniao,data}' FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'),
+    substring(v.fonte_congelada #>> '{reuniao,dados,data}' FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'),
+    substring(v.fonte_congelada #>> '{reuniao,data}' FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'))
   ELSE (SELECT to_char(r.data, 'YYYY-MM-DD') FROM reuniao r WHERE r.id = v.reuniao_id AND r.igreja_id = d.igreja_id
     AND r.contexto_id = d.contexto_id AND (NOT r.restrito OR d.restrito)) END END`;
 
-export const numeroFormatado = Prisma.sql`coalesce(v.numero_original, v.fonte_congelada->>'numero', d.identificacao_livro,
-    CASE WHEN d.numero IS NOT NULL THEN concat_ws('/', lpad(d.numero::text, greatest(3, length(d.numero::text)), '0'), d.ano, d.sigla) END)`;
+export const numeroFormatado = Prisma.sql`coalesce(v.numero_original, v.fonte_congelada->>'numero',
+  CASE WHEN NOT ${versaoHistorica} THEN coalesce(d.identificacao_livro,
+    CASE WHEN d.numero IS NOT NULL THEN concat_ws('/', lpad(d.numero::text, greatest(3, length(d.numero::text)), '0'), d.ano, d.sigla) END) END)`;
 
 export function buscaNumero(termo: string) {
-  const [numero, ano, sigla] = termo.match(/^(\d{1,10})(?:\/(\d{4})(?:\/([^/]{1,40}))?)?$/)?.slice(1) ?? [];
-  const numeroPadrao = numero
-    ? Prisma.sql`OR (d.numero = ${Number(numero)}::bigint
-    ${ano ? Prisma.sql`AND d.ano = ${Number(ano)}` : Prisma.empty}
-    ${sigla ? Prisma.sql`AND lower(d.sigla) = lower(${sigla})` : Prisma.empty})`
-    : Prisma.empty;
-  const numeroOriginal =
-    numero && !ano
-      ? Prisma.sql`OR (v.numero_original ~ '^[0-9]+$' AND ltrim(v.numero_original, '0') = ${numero.replace(/^0+/, '')})`
-      : Prisma.empty;
-  return Prisma.sql`(lower(${numeroFormatado}) = lower(${termo}) ${numeroPadrao} ${numeroOriginal})`;
+  const partes = termo.match(/^(\d{1,10})(?=\/|$)(.*)$/);
+  if (!partes) return Prisma.sql`lower(${numeroFormatado}) = lower(${termo})`;
+  const normalizado = Number(partes[1]) + partes[2].toLowerCase();
+  return Prisma.sql`(lower(${numeroFormatado}) = lower(${termo})
+    OR strpos(regexp_replace(lower(${numeroFormatado}), '^0+(?=[0-9])', ''), ${normalizado} || '/') = 1
+    OR regexp_replace(lower(${numeroFormatado}), '^0+(?=[0-9])', '') = ${normalizado})`;
+}
+
+export function pautaDocumental(contextosReunioesRestritas: string[]) {
+  const permiteReuniao = contextosReunioesRestritas.length ? Prisma.sql`OR r.contexto_id IN (${Prisma.join(contextosReunioesRestritas)})` : Prisma.empty;
+  return Prisma.sql`coalesce(v.fonte_congelada #>> '{legado,reuniao,pauta}',
+    v.fonte_congelada #>> '{reuniao,dados,pauta}', CASE WHEN NOT ${versaoHistorica} THEN (SELECT r.dados->>'pauta' FROM reuniao r
+      WHERE r.id = v.reuniao_id AND r.igreja_id = v.igreja_id AND r.contexto_id = d.contexto_id AND (NOT r.restrito ${permiteReuniao})) END, '')`;
 }
 
 // O chamador fornece o escopo já autorizado, com os aliases v, d e c.
 export async function selecionarDocumentos(tx: Tx, escopo: Prisma.Sql, parametros: unknown, convocatorias = false, contextosReunioesRestritas: string[] = []) {
   const f = validar(buscaAta, parametros);
-  const permiteReuniao = contextosReunioesRestritas.length ? Prisma.sql`OR r.contexto_id IN (${Prisma.join(contextosReunioesRestritas)})` : Prisma.empty;
-  const pauta = Prisma.sql`coalesce(v.fonte_congelada #>> '{legado,reuniao,pauta}',
-    v.fonte_congelada #>> '{reuniao,dados,pauta}', (SELECT r.dados->>'pauta' FROM reuniao r
-      WHERE r.id = v.reuniao_id AND r.igreja_id = v.igreja_id AND (NOT r.restrito ${permiteReuniao})), '')`;
+  const pauta = pautaDocumental(contextosReunioesRestritas);
   const reconvocacao = convocatorias ? Prisma.sql`EXISTS (
     SELECT 1 FROM documento_versao anterior JOIN documento ed ON ed.id = anterior.documento_id
     JOIN modelo_documento_versao modelo ON modelo.id = anterior.modelo_versao_id
@@ -50,7 +63,7 @@ export async function selecionarDocumentos(tx: Tx, escopo: Prisma.Sql, parametro
   const itens = await tx.$queryRaw<unknown[]>`
     SELECT d.id AS documento_id, v.id AS versao_id, v.numero AS versao, ${reconvocacao} AS reconvocacao, v.assunto, d.numero, d.ano, d.sigla,
       d.estado, v.data_documento AS data, ${dataReuniaoAta} AS data_reuniao,
-      c.nome AS contexto, c.id AS contexto_id, ${numeroFormatado} AS numero_formatado,
+      ${contextoDocumental} AS contexto, c.id AS contexto_id, ${numeroFormatado} AS numero_formatado,
       ${pauta} AS pauta, ARRAY(SELECT a.retrato->>'nome' FROM arrolado_documento a WHERE a.versao_id = v.id ORDER BY 1, a.id) AS arrolados,
       coalesce((SELECT jsonb_agg(jsonb_build_object('assunto', r.assunto, 'texto', r.texto_deliberado, 'resultado', r.resultado)
         ORDER BY r.ordem) FROM resolucao r WHERE r.versao_id = v.id), '[]'::jsonb) AS resolucoes

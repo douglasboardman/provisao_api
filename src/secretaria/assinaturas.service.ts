@@ -6,6 +6,7 @@ import {
   Injectable,
   NotFoundException,
   UnauthorizedException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -45,17 +46,17 @@ export class AssinaturasService {
     private readonly sessions: SessionService,
   ) {}
 
-  private async documentoParaAssinaturas(tx: Tx, ator: AtorSecretaria, id: string, consultarAtas: boolean) {
-    const conta = await this.base.operador(tx, ator, consultarAtas);
-    const documento = await this.base.documento(tx, ator, id);
+  private async documentoParaAssinaturas(tx: Tx, ator: AtorSecretaria, id: string, consultarAtas: boolean, consultaAmpliada = false) {
+    await this.base.operador(tx, ator, consultarAtas);
+    const documento = await this.base.documento(tx, ator, id, consultaAmpliada);
     if (documento.tipo !== 'ATA') await this.base.contexto(tx, ator, documento.contexto_id);
     return documento;
   }
 
-  private async expedicaoDoDocumento(tx: Tx, ator: AtorSecretaria, id: string, versaoId: string, consultarAtas = false) {
-    const documento = await this.documentoParaAssinaturas(tx, ator, id, consultarAtas);
+  private async expedicaoDoDocumento(tx: Tx, ator: AtorSecretaria, id: string, versaoId: string, consultarAtas = false, consultaAmpliada = false) {
+    const documento = await this.documentoParaAssinaturas(tx, ator, id, consultarAtas, consultaAmpliada);
     const e = await tx.expedicao_documento.findFirst({
-      where: { versao_id: versaoId, igreja_id: ator.igreja_id, versao: { documento_id: documento.id } },
+      where: { versao_id: versaoId, igreja_id: ator.igreja_id, versao: { id: { in: documento.versoes.map(v => v.id) }, documento_id: documento.id } },
       include: incluirExpedicao,
     });
     if (!e) throw new NotFoundException('Fluxo de assinatura não encontrado para esta versão.');
@@ -78,9 +79,9 @@ export class AssinaturasService {
   async listar(ator: AtorSecretaria, id: string) {
     return this.base.prisma.$transaction(
       async (tx) => {
-        await this.documentoParaAssinaturas(tx, ator, id, true);
+        const documento = await this.documentoParaAssinaturas(tx, ator, id, true);
         const expedicoes = await tx.expedicao_documento.findMany({
-          where: { igreja_id: ator.igreja_id, versao: { documento_id: id } },
+          where: { igreja_id: ator.igreja_id, versao: { documento_id: id, id: { in: documento.versoes.map(v => v.id) } } },
           include: {
             ...incluirExpedicao,
             convites: {
@@ -349,13 +350,13 @@ export class AssinaturasService {
 
   async baixar(ator: AtorSecretaria, id: string, versaoId: string, tipo: 'via' | 'final' | 'scan' | 'manifesto') {
     const e = await this.base.prisma.$transaction(async tx => {
-      const expedicao = await this.expedicaoDoDocumento(tx, ator, id, versaoId, true);
+      const expedicao = await this.expedicaoDoDocumento(tx, ator, id, versaoId, true, tipo !== 'via');
       await verificarImagensDasMatrizes(tx, ator.igreja_id, ator.sub, [versaoId]);
       return expedicao;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     if (tipo === 'manifesto' && e.manifesto_final && e.arquivo_final) {
       await this.arquivos.storage.readAuthorized(ator, e.arquivo_final, 'anexo_documento_consulta');
-      if (hashAto(e.manifesto_final as Prisma.JsonObject) !== e.final_sha256) throw new Error('Manifesto inválido.');
+      if (hashAto(e.manifesto_final as Prisma.JsonObject) !== e.final_sha256) throw new ServiceUnavailableException('Integridade do manifesto de expedição inválida.');
       return {
         bytes: Buffer.from(JSON.stringify({ sha256: e.final_sha256, manifesto: e.manifesto_final }, null, 2)),
         nome: 'manifesto-expedicao.json',

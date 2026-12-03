@@ -1,3 +1,6 @@
+import { conferenciaDocumental, exigirConferencia } from './impressao-documental';
+import { exigirEscritaDocumental, registrarEventoDocumental } from './operacao-documental';
+import { retratosArrolados, apresentacaoArrolados } from './retratos-arrolados';
 import { ReferenciasAtaService } from './referencias-ata.service';
 import { contextosDasAtasRestritas, visibilidadeDocumentosSql } from './visibilidade-documentos';
 import { permissoesAtasDaConta } from './sigilo-ata';
@@ -8,43 +11,53 @@ import { aplicarMesa, conferirApuracoes, conferirVotacao, mesaVigente } from './
 import { cancelarNumeroAta, identificacaoDocumento, numerarAta } from './numeracao-ata-livro';
 import { isDeepStrictEqual } from 'node:util';
 import { permissoesModelo } from './atuacao-modelo.service';
-import { ehCampoNumeracao } from './numeracao-campos';
+import { ocorrencias, itensCampo } from './composicao-pagina';
 
 import { exigirEditorPagina } from './liberacao-editor';
 import { copiarOrigem, resolverOrigem, versoesElegiveis } from './encadeamento';
-import { assinaturaFontes, prepararCampos } from './campos-documento';
+import { prepararCampos } from './campos-documento';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao, type PendenciaTramitacao } from './pendencias-tramitacao';
 import { z } from 'zod';
-import { buscaNumero, selecionarDocumentos, tabelasDocumentais } from './selecao-documental';
+import { buscaNumero, contextoDocumental, numeroFormatado, pautaDocumental, selecionarDocumentos, tabelasDocumentais, tituloModeloHistorico } from './selecao-documental';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { Prisma, type documento, type documento_versao } from '@prisma/client';
 import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, estadosConsultaDocumental, json } from './secretaria-base.service';
 import { planejamentoDaReuniao, SecretariaCadastrosService } from './secretaria-cadastros.service';
-import { transacaoComRetentativa } from '../orgaos/idempotencia';
+import { hashAto, transacaoComRetentativa } from '../orgaos/idempotencia';
 import { hojeDaIgreja } from '../orgaos/relogio-igreja';
 import * as dto from './secretaria.dto';
 import { LivrosService, exigirLivros, livrosDisponiveis } from './livros.service';
-import { RascunhosService, igrejaSelect, type SignatarioRenderizacao } from './rascunhos.service';
+import { type ResolverRascunho, RascunhosService, igrejaSelect } from './rascunhos.service';
 import { arquivoSemVinculoDeExpedicao, PrivateStorageService } from '../private-storage/private-storage.service';
 import { assinaturasDisponiveis, cancelarExpedicao, exigirAssinaturas } from './expedicao-estado';
-import { conferirCargaDeImagem } from './imagens-documentais';
-import { entradaResolucoes, salvarResolucoes, validarResolucoes } from './resolucoes';
+import { htmlDocumento } from './renderizador';
+import { decodificarImagemDocumental, conferirCargaDeImagem } from './imagens-documentais';
+import { entradaResolucoes, resolucoesDaEntrada, salvarResolucoes, validarResolucoes } from './resolucoes';
 import { resolucoesSchema } from './resolucoes.dto';
 
 type LinhaDocumento = Pick<documento,
   'id' | 'estado' | 'revisao' | 'versao_atual' | 'tipo' | 'numero' | 'identificacao_livro' | 'ano' | 'sigla' | 'restrito' | 'encaminhado_em'
-> & { modelo_nome: string | null } & (
+> & { modelo_nome: string | null; numero_formatado: string | null } & (
   | ({ versao_id: string } & Pick<documento_versao, 'numero_original' | 'assunto' | 'data_documento'>)
   | { versao_id: null; numero_original: null; assunto: null; data_documento: null }
 );
+
+function assinaturaDaPrevia(versao: dto.VersaoInput, sha256: string) {
+  const autores = versao.vincular_autores;
+  return autores?.preparador || autores?.convocante ? hashAto({ sha256, autores }) : sha256;
+}
 
 @Injectable()
 export class DocumentosService {
   constructor(private readonly referencias: ReferenciasAtaService, readonly base: SecretariaBaseService, readonly cadastros: SecretariaCadastrosService, private readonly artefatos: RascunhosService, private readonly storage: PrivateStorageService, private readonly livros: LivrosService) {}
 
-  async validarVersao(tx: Tx, a: AtorSecretaria, contexto: string, documento: string, v: dto.VersaoInput, anterior?: Pick<documento_versao, 'id' | 'conteudo' | 'modelo_versao_id' | 'reuniao_id'>, restrito = false, numero: number | null = null, novoDocumento = false, opcoes: { sugerirSignatarios?: boolean; preparar?: boolean; convocante?: string | null; previa?: boolean } = {}) {
+  async validarVersao(tx: Tx, a: AtorSecretaria, contexto: string, documento: string, v: dto.VersaoInput, anterior?: Pick<documento_versao, 'id' | 'conteudo' | 'modelo_versao_id' | 'reuniao_id' | 'motivador_id' | 'livro_id'>, restrito = false, numero: number | null = null, novoDocumento = false, opcoes: { sugerirSignatarios?: boolean; preparar?: boolean; convocante?: string | null; previa?: boolean } = {}) {
     const atualId = anterior?.id;
+    // O resultado pode sinalizar o desaparecimento de um campo da origem substituída.
+    if (anterior?.reuniao_id && anterior.reuniao_id !== v.reuniao_id) await this.cadastros.reuniao(tx, a, anterior.reuniao_id);
+    if (anterior?.livro_id && anterior.livro_id !== v.livro_id) await this.livros.autorizado(tx, a, anterior.livro_id);
+    if (anterior?.motivador_id && anterior.motivador_id !== v.motivador_id) await this.base.conferirMotivador(tx, a, anterior.motivador_id, documento, atualId);
     const m = await tx.modelo_documento_versao.findFirst({
       where: { id: v.modelo_versao_id, igreja_id: a.igreja_id, contexto_id: contexto },
       include: { modelo: { select: { rascunho: { select: { modelo_id: true } }, versoes: { select: { id: true }, orderBy: { numero: 'desc' }, take: 1 } } }, imagens: { select: { arquivo_id: true } } },
@@ -116,7 +129,22 @@ export class DocumentosService {
       if (motivador.documento.restrito && (!restrito ||
         (motivador.documento.tipo === 'ATA' && (m.tipo !== 'ATA' || motivador.contexto_id !== contexto)))) throw new BadRequestException('Documento motivado deve preservar o sigilo da fonte.');
     }
-    const preparador = !anterior ? (await this.base.operador(tx, a)).pessoa_id : (anterior.conteudo as dto.VersaoInput['conteudo']).autores_origem?.preparador;
+    const salvo = anterior?.conteudo as dto.VersaoInput['conteudo'] | undefined;
+    const autores = salvo?.autores_origem;
+    if (v.vincular_autores) {
+      for (const papel of ['preparador', 'convocante'] as const) {
+        const pessoa = v.vincular_autores[papel];
+        if (!pessoa) continue;
+        const origem = papel === 'preparador' ? 'nome_preparador' : 'nome_convocante';
+        if (!salvo || autores?.[papel] || (papel === 'convocante' && !edital) ||
+          !Object.entries(config.definicoes ?? {}).some(([id, campo]) => campo.origem === origem &&
+            (!salvo.regra_resolucao || salvo.valores?.[id]?.origem.tipo === 'sistema' && salvo.valores[id].origem.cadastro === 'legado')))
+          throw new BadRequestException('A origem deste autor não está disponível para vinculação histórica.');
+        if (!await tx.pessoas.findFirst({ where: { id: pessoa, igreja_id: a.igreja_id }, select: { id: true } }))
+          throw new BadRequestException('Selecione uma pessoa da igreja.');
+      }
+    }
+    const preparador = !anterior ? (await this.base.operador(tx, a)).pessoa_id : autores?.preparador ?? v.vincular_autores?.preparador;
     const abertura = vinculo?.natureza === 'ABERTURA' ? await this.livros.responsaveisAbertura(tx, c, vinculo.livro, v.data_documento, config, preparador) : null;
     const indicados = v.conteudo.arrolados.filter(p => p.assina && p.obrigatorio && p.papeis.includes('SECRETARIO'));
     const secretarioLivro = abertura?.titulares.find(p => indicados.length === 1 && indicados[0].pessoa_id === p.pessoa_id) ?? abertura?.secretario;
@@ -135,11 +163,7 @@ export class DocumentosService {
     }
     const ids = v.conteudo.arrolados.map(p => p.pessoa_id);
     if (new Set(ids).size !== ids.length) throw new BadRequestException('Uma pessoa deve ser arrolada uma única vez com todos os papéis.');
-    if (await tx.pessoas.count({ where: { id: { in: ids }, igreja_id: a.igreja_id } }) !== ids.length) throw new BadRequestException('Arrolado de outra igreja.');
-    for (const p of v.conteudo.arrolados) {
-      const cargos = dto.cargosDoArrolado(p);
-      if (cargos.length && (!c.orgao_id || await tx.cargo_orgao.count({ where: { id: { in: cargos }, igreja_id: a.igreja_id, orgao_id: c.orgao_id, ativo: true } }) !== cargos.length)) throw new BadRequestException('Cargo não existe neste contexto.');
-    }
+    const retratos = await retratosArrolados(tx, a.igreja_id, c.orgao_id, v.conteudo.arrolados);
     const imagensModelo = new Set(m.imagens.map(imagem => imagem.arquivo_id));
     if (!documento) {
       if (!v.conteudo.composicao && !v.conteudo.estrutura && !v.conteudo.teor && config.composicao_padrao) {
@@ -157,10 +181,10 @@ export class DocumentosService {
     }
     const copiados = opcoes.sugerirSignatarios && !v.motivador_id ? {} : await resolverOrigem(tx, this.base, a, contexto, restrito, config, v, atualId, m.tipo === 'ATA' ? v.reuniao_id ?? undefined : undefined, novoDocumento);
 
-    await prepararCampos(tx, a.igreja_id, config, v, {
+    const campos = await prepararCampos(tx, a.igreja_id, config, v, {
       contexto: c, reuniao, livro: vinculo?.livro, previsto: edital,
       planejamento: edital && reuniao ? planejamentoDaReuniao(reuniao) : undefined,
-      secretarioLivro: secretarioLivro?.pessoa_id, preparador, convocante: edital ? opcoes.convocante ?? (!anterior && !opcoes.preparar ? preparador : null) : null,
+      secretarioLivro: secretarioLivro?.pessoa_id, preparador, convocante: edital ? v.vincular_autores?.convocante ?? opcoes.convocante ?? (!anterior && !opcoes.preparar ? preparador : null) : null,
       atualizar: !!v.atualizar_fontes || opcoes.previa,
     }, copiados, numero, anterior);
     const arquivos = v.conteudo.anexos.map(p => p.arquivo_id);
@@ -168,15 +192,20 @@ export class DocumentosService {
     if (new Set(arquivos).size !== arquivos.length) throw new BadRequestException('Anexo duplicado.');
     if (imagens.some(b => !arquivos.includes(b.arquivo_id))) throw new BadRequestException('Imagem deve ser um anexo privado da versão.');
     const carga = {bytes:0, pixels:0};
+    await verificarSigiloDosAnexos(tx, a.igreja_id, a.sub, arquivos);
+    const disponiveis = arquivos.length ? await tx.arquivo_privado.findMany({
+      where: { id: { in: arquivos }, igreja_id: a.igreja_id,
+        artefatos_documento: { none: {} }, livros_historicos: { none: {} }, registros_livro: { none: {} }, ...arquivoSemVinculoDeExpedicao },
+      include: { anexos_documento: { select: { contexto_id: true, versao: { select: { documento: { select: { id: true, tipo: true, restrito: true } } } } } } },
+    }) : [];
+    const porArquivo = new Map(disponiveis.map(f => [f.id, f]));
     for (const id of arquivos) {
-      // Novos anexos só podem usar upload próprio. Um anexo já vinculado pode ser mantido nas versões seguintes.
-      const f = await tx.arquivo_privado.findFirst({ where: { id, igreja_id: a.igreja_id,
-        ...(!imagensModelo.has(id) && { anexos_documento: { none: { versao: { documento: { tipo: 'ATA', restrito: true,
-          ...(documento && { id: { not: documento } }),
-          ...(m.tipo === 'ATA' && restrito && { contexto_id: { not: contexto } }),
-        } } } } }),
-        artefatos_documento: { none: {} }, livros_historicos: { none: {} }, registros_livro: { none: {} }, ...arquivoSemVinculoDeExpedicao } });
-      if (!f || (f.usuario_id !== a.sub && !imagensModelo.has(id) && !(documento && await tx.anexo_documento.findFirst({ where: { arquivo_id: id, igreja_id: a.igreja_id, versao: { documento_id: documento } } })))) throw new BadRequestException('Anexo privado indisponível para vinculação.');
+      const f = porArquivo.get(id);
+      if (!f || (!imagensModelo.has(id) && (
+        f.anexos_documento.some(vinc => vinc.versao.documento.tipo === 'ATA' && vinc.versao.documento.restrito &&
+          vinc.versao.documento.id !== documento && !(m.tipo === 'ATA' && restrito && vinc.contexto_id === contexto)) ||
+        (f.usuario_id !== a.sub && !f.anexos_documento.some(vinc => vinc.versao.documento.id === documento))
+      ))) throw new BadRequestException('Anexo privado indisponível para vinculação.');
       const usos = imagens.filter(b => b.arquivo_id === id).length;
       if (!usos) continue;
       await conferirCargaDeImagem(carga, f.tamanho, usos, () => this.storage.readVerified(f));
@@ -184,24 +213,33 @@ export class DocumentosService {
     const conferencia = abertura && vinculo ? createHash('sha256').update(JSON.stringify([
       vinculo.livro.id, vinculo.livro.revisao, m.id, v.data_documento, abertura,
     ])).digest('hex') : null;
-    return { m, config, c, vinculo, abertura, conferencia };
-  }
-
-  private async retratoArrolado(tx: Tx, a: AtorSecretaria, orgao: string | null, p: dto.VersaoInput['conteudo']['arrolados'][number]) {
-    const pessoa = await tx.pessoas.findFirstOrThrow({ where: { id: p.pessoa_id, igreja_id: a.igreja_id }, select: { nome_completo: true, email: true } });
-    const ids = dto.cargosDoArrolado(p);
-    const cargos = ids.length ? await tx.cargo_orgao.findMany({ where: { id: { in: ids }, igreja_id: a.igreja_id, orgao_id: orgao! }, select: { id: true, nome: true, codigo: true } }) : [];
-    cargos.sort((a, b) => a.id.localeCompare(b.id));
-    return { nome: pessoa.nome_completo, email: pessoa.email, cargo: cargos[0] ?? null, cargos, fundamento: p.fundamento };
+    // A numeração pode ser reservada após validar a edição, na mesma transação.
+    const fonteConferida = async (identificacao: string) => {
+      const igreja = await tx.igreja.findUniqueOrThrow({ where: { id: a.igreja_id }, select: igrejaSelect });
+      const arrolados = v.conteudo.arrolados.map(p => ({ ...p, retrato: retratos.get(p.pessoa_id)! }));
+      const anexos = v.conteudo.anexos.map(anexo => {
+        const { sha256, tamanho } = porArquivo.get(anexo.arquivo_id)!;
+        return { ...anexo, arquivo: { sha256, tamanho } };
+      });
+      return this.artefatos.fonteMatriz(tx, { igreja_id: a.igreja_id, tipo: m.tipo },
+        { modelo: m, assunto: v.assunto, conteudo: v.conteudo, data_documento: dataCivil(v.data_documento), anexos, resolucoes: [] },
+        igreja, arrolados, identificacao, c.orgao?.nome ?? c.nome, vinculo, resolucoesDaEntrada(v.resolucoes ?? [], arrolados));
+    };
+    const conferirPrevia = async (identificacao: string) => {
+      if (v.atualizar_fontes && assinaturaDaPrevia(v, (await fonteConferida(identificacao)).impressao.sha256) !== v.atualizar_fontes)
+        throw new ConflictException('O conteúdo da prévia mudou. Confira novamente antes de salvar.');
+    };
+    return { conferirPrevia, m, config, c, vinculo, abertura, conferencia, campos, fonteConferida, retratos };
   }
 
   async salvarArroladosAnexos(tx: Tx, a: AtorSecretaria, versaoId: string, contexto: string, conteudo: dto.VersaoInput['conteudo']) {
     const c = await this.base.contexto(tx, a, contexto);
+    const retratos = await retratosArrolados(tx, a.igreja_id, c.orgao_id, conteudo.arrolados, false);
     await tx.cargo_arrolado_documento.deleteMany({ where: { versao_id: versaoId } });
     await tx.arrolado_documento.deleteMany({ where: { versao_id: versaoId } });
     await tx.anexo_documento.deleteMany({ where: { versao_id: versaoId } });
     for (const p of conteudo.arrolados) {
-      const retrato = await this.retratoArrolado(tx, a, c.orgao_id, p);
+      const retrato = retratos.get(p.pessoa_id)!;
       const arrolado = await tx.arrolado_documento.create({ data: { igreja_id: a.igreja_id, contexto_id: contexto, versao_id: versaoId, pessoa_id: p.pessoa_id, cargo_id: p.cargo_id, orgao_id: p.cargo_id ? c.orgao_id : null, papeis: [...new Set(p.papeis)], assina: p.assina, obrigatorio: p.obrigatorio, responsavel: p.responsavel, retrato: json(retrato) } });
       for (const cargo of retrato.cargos) await tx.cargo_arrolado_documento.create({ data: { igreja_id: a.igreja_id, contexto_id: contexto, versao_id: versaoId, arrolado_id: arrolado.id, cargo_id: cargo.id, orgao_id: c.orgao_id! } });
     }
@@ -209,6 +247,7 @@ export class DocumentosService {
   }
 
   async novaVersao(tx: Tx, a: AtorSecretaria, documento: string, contexto: string, numero: number, v: dto.VersaoInput, retifica?: string) {
+    exigirEscritaDocumental(contexto);
     const r = await tx.documento_versao.create({ data: { igreja_id: a.igreja_id, contexto_id: contexto, documento_id: documento, numero, modelo_versao_id: v.modelo_versao_id, livro_id: v.livro_id, reuniao_id: v.reuniao_id, motivador_id: v.motivador_id, assunto: v.assunto, data_documento: dataCivil(v.data_documento), conteudo: json(v.conteudo), retifica_versao_id: retifica } });
     await this.salvarArroladosAnexos(tx, a, r.id, contexto, v.conteudo);
     await salvarResolucoes(tx, { igreja_id: a.igreja_id, contexto_id: contexto, versao_id: r.id }, v.resolucoes);
@@ -272,7 +311,8 @@ export class DocumentosService {
         const r = await this.cadastros.gravarReuniao(tx, a, { ...v.agendamento, contexto_id: v.contexto_id, idempotencia: v.idempotencia });
         entrada.reuniao_id = r.id;
       }
-      const { m, config, vinculo, conferencia, c } = await this.validarVersao(tx, a, v.contexto_id, '', entrada, undefined, v.restrito, null, true, { preparar: v.acao === 'preparar' });
+      const { m, config, vinculo, conferencia, c, conferirPrevia } = await this.validarVersao(tx, a, v.contexto_id, '', entrada, undefined, v.restrito, null, true, { preparar: v.acao === 'preparar' });
+      await conferirPrevia(identificacaoDocumento({ numero: null, ano: null, sigla: null, identificacao_livro: null }));
       if (v.conferencia_abertura && conferencia !== v.conferencia_abertura) throw new ConflictException('Os dados do livro ou dos responsáveis mudaram. Reabra a preparação para conferi-los.');
       if (v.agendamento && m.finalidade !== 'CONVOCACAO') throw new BadRequestException('O agendamento conjunto exige um modelo de convocação.');
       if (entrada.conteudo.composicao || config.composicao_padrao) exigirEditorPagina(v.contexto_id);
@@ -294,18 +334,57 @@ export class DocumentosService {
     });
   }
 
+  private async respostaPrevia(versao: dto.VersaoInput, validacao: Awaited<ReturnType<DocumentosService['validarVersao']>>, numero: string, incluirHtml: boolean, inicio: number) {
+    const { campos, fonteConferida, retratos, config, c } = validacao;
+    const { fonte, arquivos, impressao } = await fonteConferida(numero);
+    let html: string | undefined;
+    if (incluirHtml && !versao.conteudo.composicao) {
+      for (const arquivo of arquivos) fonte.imagens[arquivo.id] = decodificarImagemDocumental(await this.storage.readVerified(arquivo)).uri;
+      html = htmlDocumento({ ...fonte, finalidade: 'RASCUNHO' }, true);
+    }
+    const apresentacoes = campos.apresentacoes.map(uso => ({ ...uso, itens: itensCampo({ ...uso, tipo: 'campo' }, campos.valores) }));
+    registrarEventoDocumental('previa', { contexto: c.id, duracao_ms: Math.round(performance.now() - inicio) });
+    const indisponiveis = new Map<string, { origem: string; motivo: string; quantidade: number }>();
+    for (const { campo_id, motivo } of campos.pendencias) {
+      const origem = config.definicoes?.[campo_id]?.origem ?? 'indeterminada';
+      const chave = `${origem}:${motivo}`;
+      const indicador = indisponiveis.get(chave) ?? { origem, motivo, quantidade: 0 };
+      indicador.quantidade++;
+      indisponiveis.set(chave, indicador);
+    }
+    for (const indicador of indisponiveis.values()) registrarEventoDocumental('campo_indisponivel', { contexto: c.id, ...indicador });
+    return { assinatura: assinaturaDaPrevia(versao, impressao.sha256), ...campos, apresentacoes, impressao, html, planejamento_origem: versao.conteudo.planejamento_origem,
+      campos_texto: versao.conteudo.campos, arrolados: apresentacaoArrolados(retratos) };
+  }
+
+  previaPreparacao(a: AtorSecretaria, contexto: string, dados: unknown) {
+    const inicio = performance.now();
+    const { versao, restrito, acao, incluir_html } = dto.validar(z.strictObject({ incluir_html: z.boolean().default(false), versao: dto.versaoSchema.extend({ assunto: z.string().trim().max(255) }), restrito: z.boolean(), acao: z.enum(['criar','preparar']) }), dados);
+    return this.base.prisma.$transaction(async tx => {
+      await this.base.preparar(tx, a, contexto);
+      delete versao.atualizar_fontes;
+      const modelo = await tx.modelo_documento_versao.findFirst({ where: { id: versao.modelo_versao_id, contexto_id: contexto, igreja_id: a.igreja_id }, select: { configuracao: true } });
+      if (!modelo) throw new NotFoundException('Modelo indisponível no contexto.');
+      await this.base.autorizarModelo(tx, a, contexto, modelo.configuracao, acao);
+      const validacao = await this.validarVersao(tx, a, contexto, '', versao, undefined, restrito, null, true, { previa: true, preparar: acao === 'preparar' });
+      return this.respostaPrevia(versao, validacao, identificacaoDocumento({ numero: null, ano: null, sigla: null, identificacao_livro: null }), incluir_html, inicio);
+    }, { isolationLevel: 'RepeatableRead' });
+  }
+
   async previaFontes(a: AtorSecretaria, id: string, dados: unknown) {
-    const { versao, revisao } = dto.validar(z.strictObject({ versao: dto.versaoSchema, ...dto.revisao }), dados);
+    const inicio = performance.now();
+    const { versao, revisao, incluir_html } = dto.validar(z.strictObject({ incluir_html: z.boolean().default(false), versao: dto.revisaoMinutaSchema, ...dto.revisao }), dados);
     return this.base.prisma.$transaction(async tx => {
       const d = await this.base.documento(tx, a, id);
       this.base.conferirRevisao(d.revisao, revisao);
       const atual = d.versoes.find(v => v.numero === d.versao_atual)!;
-      if (!atual.modelo || atual.modelo.id !== versao.modelo_versao_id || d.estado !== 'EM_EDICAO') throw new ConflictException('Atualização disponível na edição da minuta.');
+      if (!atual.modelo || d.estado !== 'EM_EDICAO') throw new ConflictException('Atualização disponível na edição da minuta.');
       await this.base.autorizarModelo(tx, a, d.contexto_id, atual.modelo.configuracao, 'editar', true);
       versao.resolucoes ??= entradaResolucoes(atual.resolucoes);
       delete versao.atualizar_fontes;
-      await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero, false, { previa: true });
-      return { assinatura: assinaturaFontes(versao), valores: versao.conteudo.valores ?? {}, planejamento_origem: versao.conteudo.planejamento_origem };
+      const validacao = await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero, false, { previa: true });
+      if (validacao.m.id !== atual.modelo.id) await this.base.autorizarModelo(tx, a, d.contexto_id, validacao.config, 'criar');
+      return this.respostaPrevia(versao, validacao, identificacaoDocumento(d), incluir_html, inicio);
     }, { isolationLevel: 'RepeatableRead' });
   }
 
@@ -318,14 +397,18 @@ export class DocumentosService {
       if (d.estado !== 'EM_EDICAO') throw new BadRequestException('Conteúdo formalizado exige retificação/versionamento.');
       const atual = d.versoes.find(r => r.numero === d.versao_atual)!;
       if (atual.modelo) await this.base.autorizarModelo(tx, a, d.contexto_id, atual.modelo.configuracao, 'editar', true);
+      exigirEscritaDocumental(d.contexto_id);
       const composicaoAnterior = (atual.conteudo as dto.VersaoInput['conteudo']).composicao;
       if (!composicaoAnterior && v.versao.conteudo.composicao) exigirEditorPagina(d.contexto_id);
       if (composicaoAnterior && !v.versao.conteudo.composicao) {
         throw new BadRequestException('Reabra esta versão no editor de página.');
       }
       if (atual.livro_id) exigirLivros();
+      if ((v.versao.vincular_autores?.preparador || v.versao.vincular_autores?.convocante) && !v.versao.atualizar_fontes)
+        throw new ConflictException('Confira o vínculo do autor na prévia antes de salvar.');
       const versao = { ...v.versao, conteudo: structuredClone(v.versao.conteudo), resolucoes: v.versao.resolucoes ?? entradaResolucoes(atual.resolucoes) };
-      const { m, config, vinculo, c } = await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero);
+      const { m, config, vinculo, c, conferirPrevia } = await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero, false, { previa: true });
+      await conferirPrevia(identificacaoDocumento(d));
       if (m.finalidade === 'CONVOCACAO' && versao.reuniao_id && (m.id !== atual.modelo_versao_id || atual.reuniao_id !== versao.reuniao_id)) {
         const aberto = await this.cadastros.convocacaoEmCurso(tx, a, d.contexto_id, versao.reuniao_id);
         if (aberto && aberto.documento.id !== id) throw new ConflictException('Já existe uma convocação em andamento para esta reunião.');
@@ -349,14 +432,32 @@ export class DocumentosService {
     });
   }
 
+  solicitarRascunho(a: AtorSecretaria, id: string, revisao: number, impressaoEsperada?: string) {
+    return this.artefatos.solicitar(a, id, revisao, this.resolverRascunho(a), impressaoEsperada);
+  }
+
+  resolverRascunho(a: AtorSecretaria): ResolverRascunho {
+    return async (tx, d, atual) => {
+      const entrada = this.entradaSalva(atual);
+      const { fonteConferida } = await this.validarVersao(tx, a, d.contexto_id, d.id, entrada, atual, d.restrito, d.numero, false, { previa: true });
+      const fonte = await fonteConferida(identificacaoDocumento(d));
+      fonte.fonte.finalidade = 'RASCUNHO';
+      return fonte;
+    };
+  }
+
+  private entradaSalva(atual: Awaited<ReturnType<SecretariaBaseService['documento']>>['versoes'][number]) {
+    if (!atual.modelo_versao_id) throw new BadRequestException('Ata legada já conferida no acervo.');
+    return { modelo_versao_id: atual.modelo_versao_id, livro_id: atual.livro_id, reuniao_id: atual.reuniao_id, motivador_id: atual.motivador_id, assunto: atual.assunto, data_documento: atual.data_documento.toISOString().slice(0, 10), conteudo: dto.validar(dto.conteudoSchema, atual.conteudo), resolucoes: dto.validar(resolucoesSchema, entradaResolucoes(atual.resolucoes)) };
+  }
+
   async conferirAprovacao(tx: Tx, a: AtorSecretaria, d: Awaited<ReturnType<SecretariaBaseService['documento']>>, encaminhando = false) {
     const atual = d.versoes.find(v => v.numero === d.versao_atual)!;
-    if (!atual.modelo_versao_id) throw new BadRequestException('Ata legada já conferida no acervo.');
-    const entrada = { modelo_versao_id: atual.modelo_versao_id, livro_id: atual.livro_id, reuniao_id: atual.reuniao_id, motivador_id: atual.motivador_id, assunto: atual.assunto, data_documento: atual.data_documento.toISOString().slice(0, 10), conteudo: dto.validar(dto.conteudoSchema, atual.conteudo), resolucoes: dto.validar(resolucoesSchema, entradaResolucoes(atual.resolucoes)) };
-    const { config, c, vinculo, abertura } = await this.validarVersao(tx, a, d.contexto_id, d.id, entrada, atual, d.restrito, d.numero, false, { convocante: encaminhando ? (await this.base.operador(tx, a)).pessoa_id : null });
+    const entrada = this.entradaSalva(atual);
+    const { config, c, vinculo, abertura, fonteConferida, retratos } = await this.validarVersao(tx, a, d.contexto_id, d.id, entrada, atual, d.restrito, d.numero, false, { convocante: encaminhando ? (await this.base.operador(tx, a)).pessoa_id : null });
     if (atual.modelo?.finalidade === 'CONVOCACAO' && atual.reuniao_id && entrada.conteudo.planejamento_origem) {
       const reuniao = await this.cadastros.reuniao(tx, a, atual.reuniao_id);
-      if (planejamentoDaReuniao(reuniao) !== entrada.conteudo.planejamento_origem)
+      if (planejamentoDaReuniao(reuniao, entrada.conteudo.planejamento_origem) !== entrada.conteudo.planejamento_origem)
         throw new ConflictException('O agendamento mudou. Confira os dados de origem e atualize a minuta antes de encaminhar ou aprovar.');
     }
     if (abertura && config.papeis_obrigatorios.includes('SECRETARIO')) {
@@ -378,7 +479,47 @@ export class DocumentosService {
       pendencias.push(...pendenciasAssinaturasReuniao(config.assinaturas_reuniao, r.participantes, entrada.conteudo));
       if (pendencias.length) throw new BadRequestException(pendencias[0].mensagem);
     }
-    return { atual, entrada, config, c, vinculo, competenciaTermo };
+    return { atual, entrada, config, c, vinculo, competenciaTermo, fonteConferida, retratos };
+  }
+
+  async conferencia(a: AtorSecretaria, id: string, dados: unknown) {
+    const pedido = dto.validar(z.strictObject({ ...dto.revisao, acao: z.enum(['aprovar', 'deliberar']) }), dados);
+    const { fonte, conferencia, anexos } = await this.base.prisma.$transaction(async tx => {
+      const d = await this.base.documento(tx, a, id);
+      await this.base.competente(tx, a, d.contexto_id, pedido.acao === 'aprovar' ? 'pode_aprovar' : 'pode_deliberar');
+      this.base.conferirRevisao(d.revisao, pedido.revisao);
+      if (d.estado !== 'EM_EDICAO' || (pedido.acao === 'deliberar' && d.tipo !== 'ATA')) throw new ConflictException('A revisão já não está disponível para esta decisão.');
+      const atual = d.versoes.find(v => v.numero === d.versao_atual)!;
+      const entrada = this.entradaSalva(atual);
+      const { fonteConferida, vinculo } = await this.validarVersao(tx, a, d.contexto_id, id, entrada, atual, d.restrito, d.numero);
+      const fonte = await fonteConferida(identificacaoDocumento(d));
+      const base = conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, atual.anexos);
+      this.conferirEncaminhamento(d, atual, base);
+      if (pedido.acao === 'aprovar') {
+        this.conferirProntidao(d, atual);
+        this.conferirTeorDeliberado(d, atual, base.sha256);
+        if (vinculo) {
+          const paginas = await this.artefatos.paginasMedidas(tx, d, atual, fonte);
+          this.artefatos.fixarPaginacao(fonte, await this.livros.preverReserva(tx, vinculo, paginas), atual.anexos);
+        }
+      }
+      return { fonte, conferencia: conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, atual.anexos),
+        anexos: atual.anexos.map(a => ({ nome: a.nome, sha256: a.arquivo.sha256 })) };
+    }, { isolationLevel: 'RepeatableRead' });
+    return { conferencia, numero: fonte.fonte.numero, anexos, pdf: await this.artefatos.pdfConferencia(fonte) };
+  }
+
+  private conferirEncaminhamento(d: { encaminhado_em: Date | null }, atual: { conferencia_encaminhada: Prisma.JsonValue }, presente: ReturnType<typeof conferenciaDocumental>) {
+    if (!d.encaminhado_em || !atual.conferencia_encaminhada) return;
+    const salva = dto.conferenciaDocumentoSchema.parse(atual.conferencia_encaminhada);
+    exigirConferencia(salva, presente, 'Salve a minuta e encaminhe a revisão atualizada antes de decidir.');
+  }
+
+  private conferirTeorDeliberado(d: { tipo: string; contexto_id: string }, atual: { deliberacoes: { impressao_conferida: string | null }[] }, hash: string) {
+    if (d.tipo === 'ATA' && atual.deliberacoes.at(-1)?.impressao_conferida !== hash) {
+      registrarEventoDocumental('teor_deliberado_divergente', { contexto: d.contexto_id });
+      throw new ConflictException('A ata exige deliberação sobre o teor atualmente apresentado. Confira e registre a decisão desta revisão.');
+    }
   }
 
   private conferirProntidao(d: Awaited<ReturnType<SecretariaBaseService['documento']>>, atual: typeof d.versoes[number]) {
@@ -396,15 +537,11 @@ export class DocumentosService {
       await this.base.preparar(tx, a, d.contexto_id);
       this.base.conferirRevisao(d.revisao, v.revisao);
       if (d.estado !== 'EM_EDICAO') throw new BadRequestException('A medição exige documento em edição.');
-      const { atual, entrada, c, vinculo } = await this.conferirAprovacao(tx, a, d);
+      exigirEscritaDocumental(d.contexto_id);
+      const { atual, vinculo, fonteConferida } = await this.conferirAprovacao(tx, a, d);
       this.conferirProntidao(d, atual);
       if (!vinculo) throw new BadRequestException('A versão não está vinculada a um livro.');
-      const igreja = await tx.igreja.findUniqueOrThrow({ where: { id: a.igreja_id }, select: igrejaSelect });
-      const signatarios: SignatarioRenderizacao[] = [];
-      for (const p of entrada.conteudo.arrolados) {
-        signatarios.push({ pessoa_id: p.pessoa_id, assina: p.assina, retrato: await this.retratoArrolado(tx, a, c.orgao_id, p) });
-      }
-      const fonte = await this.artefatos.fonteMatriz(tx, d, { ...atual, conteudo: entrada.conteudo }, igreja, signatarios, identificacaoDocumento(d), c.orgao?.nome ?? c.nome, vinculo);
+      const fonte = await fonteConferida(identificacaoDocumento(d));
       return this.artefatos.enfileirarMedicao(tx, a, d, atual, fonte);
     }, Prisma.TransactionIsolationLevel.Serializable, erro => erro instanceof Prisma.PrismaClientKnownRequestError &&
       erro.code === 'P2002' && Array.isArray(erro.meta?.target) && erro.meta.target.includes('versao_id'));
@@ -441,6 +578,8 @@ export class DocumentosService {
         return { id, revisao: d.revisao + 1 };
       }
       if (d.estado !== 'EM_EDICAO') throw new BadRequestException('Documento deve estar em edição.');
+      exigirEscritaDocumental(d.contexto_id);
+      const numeroAnterior = identificacaoDocumento(d);
       // A reserva e as conferências estão na mesma transação. Uma pendência desfaz a reserva.
       if (operacao === 'encaminhar' && d.numero === null && d.tipo === 'ATA' && versaoAtual.livro_id) {
         const contexto = await this.base.contexto(tx, a, d.contexto_id);
@@ -454,21 +593,30 @@ export class DocumentosService {
         d.numero = contador.ultimo;
         d.ano = ano;
       }
-      const { atual, entrada, config, c, vinculo, competenciaTermo } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar');
+      const { atual, entrada, c, vinculo, competenciaTermo, fonteConferida, retratos } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar');
       // Uma mudança de valor visível, inclusive a primeira numeração, altera a revisão lida.
       const salvos = (atual.conteudo as dto.VersaoInput['conteudo']).valores;
-      const mudouTeor = d.tipo === 'ATA' && !isDeepStrictEqual(
-        Object.fromEntries(Object.entries(salvos ?? {}).map(([id,c]) => [id,c.valor])),
-        Object.fromEntries(Object.entries(entrada.conteudo.valores ?? {}).map(([id,c]) => [id,c.valor])));
-      if (mudouTeor && operacao === 'aprovar') throw new ConflictException('Os campos da ata mudaram. Salve a minuta e delibere sobre a revisão atualizada.');
+      if (operacao === 'encaminhar' && !d.identificacao_livro) d.sigla ??= c.orgao?.sigla ?? c.sigla;
+      const fonte = await fonteConferida(identificacaoDocumento(d));
+      const conferencia = conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, atual.anexos);
+      const ultimaDecisao = atual.deliberacoes.at(-1);
+      const encaminhada = d.encaminhado_em && atual.conferencia_encaminhada && dto.conferenciaDocumentoSchema.parse(atual.conferencia_encaminhada);
+      const mudouTeor = !!encaminhada && encaminhada.sha256 !== conferencia.sha256 ||
+        numeroAnterior !== identificacaoDocumento(d) ||
+        !!ultimaDecisao && ultimaDecisao.revisao_conteudo === atual.revisao_conteudo && ultimaDecisao.impressao_conferida !== conferencia.sha256 ||
+        ocorrencias(entrada.conteudo.composicao).some(uso =>
+        !isDeepStrictEqual(itensCampo(uso, salvos), itensCampo(uso, entrada.conteudo.valores)));
+      if (operacao === 'aprovar') this.conferirEncaminhamento(d, atual, conferencia);
+      if (mudouTeor && operacao === 'aprovar') throw new ConflictException(d.tipo === 'ATA'
+        ? 'Os campos da ata mudaram. Salve a minuta e delibere sobre a revisão atualizada.'
+        : 'Os campos do documento mudaram. Confira a minuta e encaminhe a revisão atualizada.');
       if (operacao === 'encaminhar') {
-        if (mudouTeor || atual.modelo?.finalidade === 'CONVOCACAO' || Object.values(config.definicoes ?? {}).some(campo => ehCampoNumeracao(campo.origem))) {
-          await tx.documento_versao.update({ where: { id: atual.id }, data: { conteudo: json(entrada.conteudo), ...(mudouTeor && { revisao_conteudo: { increment: 1 } }) } });
-        }
+        await tx.documento_versao.update({ where: { id: atual.id }, data: { conferencia_encaminhada: json(conferencia), conteudo: json(entrada.conteudo), ...(mudouTeor && { revisao_conteudo: { increment: 1 } }) } });
         await tx.documento.update({ where: { id }, data: { numero: d.numero, ano: d.ano, sigla: d.identificacao_livro ? null : d.sigla ?? c.orgao?.sigla ?? c.sigla, encaminhado_em: new Date(), revisao: { increment: 1 } } });
       } else {
         if (entrada.data_documento > await hojeDaIgreja(tx, a.igreja_id)) throw new BadRequestException('Documento futuro não pode ser aprovado.');
         this.conferirProntidao(d, atual);
+        this.conferirTeorDeliberado(d, atual, conferencia.sha256);
         const aprovador = await this.base.competente(tx, a, d.contexto_id, 'pode_aprovar');
         const competenciasAprovador = (await this.base.concessoes(tx, a, d.contexto_id)).filter(c => c.pode_aprovar).map(c => c.id);
         const igreja = await tx.igreja.findUniqueOrThrow({ where: { id: a.igreja_id }, select: igrejaSelect });
@@ -476,7 +624,7 @@ export class DocumentosService {
         const arrolados: typeof atual.arrolados = [];
         const porPessoa = new Map(atual.arrolados.map(p => [p.pessoa_id, p.id]));
         for (const p of entrada.conteudo.arrolados) {
-          const retrato = await this.retratoArrolado(tx, a, c.orgao_id, p);
+          const retrato = retratos.get(p.pessoa_id)!;
           arrolados.push(await tx.arrolado_documento.update({
             where: { id: porPessoa.get(p.pessoa_id)! }, data: { retrato: json(retrato) },
           }));
@@ -492,15 +640,34 @@ export class DocumentosService {
         const reuniao = atual.reuniao_id ? await this.cadastros.reuniao(tx, a, atual.reuniao_id) : null;
         const numero = identificacaoDocumento(d);
         const nomeContexto = c.orgao?.nome ?? c.nome;
-        const fonte = await this.artefatos.fonteMatriz(tx, d, { ...atual, conteudo: entrada.conteudo }, igreja, arrolados, numero, nomeContexto, vinculo);
         const reserva = vinculo ? await this.livros.reservar(tx, vinculo, atual, await this.artefatos.paginasMedidas(tx, d, atual, fonte)) : null;
         const paginacao = reserva && vinculo ? {
           ...reserva, numero_livro: vinculo.livro.numero, serie_livro: vinculo.livro.serie,
         } : null;
-        if (reserva) this.artefatos.fixarPaginacao(fonte, reserva);
-        await tx.documento_versao.update({ where: { id: atual.id }, data: { conteudo: json(entrada.conteudo), congelado_em: new Date(), fonte_congelada: json({ igreja, contexto: { id: c.id, tipo: c.tipo, nome: nomeContexto, sigla: d.sigla ?? c.orgao?.sigla ?? c.sigla, orgao: c.orgao ? { tipo: c.orgao.tipo, constituicao: c.orgao.constituicao } : null }, modelo: atual.modelo, numero, arrolados, anexos: atual.anexos, reuniao, ...(entrada.resolucoes.length ? { resolucoes: entrada.resolucoes } : {}), ...(paginacao ? { registro_livro: paginacao } : {}), ...(competenciaTermo ? { competencia_termo: competenciaTermo } : {}), deliberacao: atual.deliberacoes.at(-1) ?? null, aprovacao_tecnica: { usuario_id: a.sub, pessoa_id: aprovador.pessoa_id, nome: aprovador.nome_usuario, perfil: aprovador.perfil, competencias_ids: competenciasAprovador, autoridade: v.autoridade, evidencia: v.evidencia, data: new Date().toISOString() } }) } });
+        if (reserva) this.artefatos.fixarPaginacao(fonte, reserva, atual.anexos);
+        exigirConferencia(aprovacao?.conferencia, conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, atual.anexos));
+        await this.artefatos.incorporarImagens(fonte);
+        const fuso = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id }, select: { fuso_iana: true } });
+        const fonteCongelada = {
+          impressao: fonte.impressao, fuso_iana: fuso?.fuso_iana ?? 'UTC', renderizacao: fonte,
+          igreja, contexto: {
+            id: c.id, tipo: c.tipo, nome: nomeContexto, sigla: d.sigla ?? c.orgao?.sigla ?? c.sigla,
+            orgao: c.orgao ? { tipo: c.orgao.tipo, constituicao: c.orgao.constituicao } : null,
+          },
+          modelo: atual.modelo, titulo_modelo: fonte.fonte.titulo, numero, arrolados, anexos: atual.anexos, reuniao,
+          ...(entrada.resolucoes.length ? { resolucoes: entrada.resolucoes } : {}),
+          ...(paginacao ? { registro_livro: paginacao } : {}),
+          ...(competenciaTermo ? { competencia_termo: competenciaTermo } : {}),
+          deliberacao: atual.deliberacoes.at(-1) ?? null,
+          aprovacao_tecnica: {
+            usuario_id: a.sub, pessoa_id: aprovador.pessoa_id, nome: aprovador.nome_usuario, perfil: aprovador.perfil,
+            competencias_ids: competenciasAprovador, autoridade: v.autoridade, evidencia: v.evidencia, data: new Date().toISOString(),
+          },
+        };
+        await tx.documento_versao.update({ where: { id: atual.id }, data: {
+          conteudo: json(entrada.conteudo), congelado_em: new Date(), fonte_congelada: json(fonteCongelada),
+        } });
         if (modalidade) {
-          const fuso = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id } });
           await tx.expedicao_documento.create({ data: {
             versao_id: atual.id, igreja_id: a.igreja_id, contexto_id: d.contexto_id, operador_id: a.sub,
             modalidade, fuso_iana: fuso?.fuso_iana ?? 'UTC', codigo_verificacao: randomBytes(16).toString('hex'),
@@ -520,6 +687,7 @@ export class DocumentosService {
       this.base.conferirRevisao(d.revisao, v.revisao);
       await this.base.competente(tx, a, d.contexto_id, 'pode_deliberar');
       if (d.tipo !== 'ATA' || d.estado !== 'EM_EDICAO') throw new BadRequestException('Deliberação exige ata em edição.');
+      exigirEscritaDocumental(d.contexto_id);
       if (v.data > await hojeDaIgreja(tx, a.igreja_id)) throw new BadRequestException('Deliberação futura não pode ser registrada.');
       const atual = d.versoes.find(r => r.numero === d.versao_atual)!;
       const r = await this.cadastros.reuniao(tx, a, v.reuniao_id);
@@ -533,7 +701,17 @@ export class DocumentosService {
       for (const papel of ['PRESIDENTE', 'SECRETARIO']) if (!r.participantes.some(p => p.presente && p.papeis.includes(papel))) throw new BadRequestException('Mesa deliberativa incompleta.');
       const mesa = r.instalacao_formal ? await mesaVigente(tx, r) : null;
       if (r.instalacao_formal && !mesa) throw new BadRequestException('Instale a mesa da assembleia antes de registrar a deliberação.');
-      await tx.deliberacao_ata.create({ data: { ...(mesa && { conferencia_votacao: json(conferirVotacao(mesa, r.participantes, rd.quorum_minimo, true)) }), mesa_id: mesa?.id, igreja_id: a.igreja_id, contexto_id: d.contexto_id, versao_id: atual.id, revisao_conteudo: atual.revisao_conteudo, reuniao_id: r.id, data: dataCivil(v.data), resultado: v.resultado, autoridade: v.autoridade, evidencia: v.evidencia } });
+      const entrada = this.entradaSalva(atual);
+      const { fonteConferida } = await this.validarVersao(tx, a, d.contexto_id, id, entrada, atual, d.restrito, d.numero);
+      const fonte = await fonteConferida(identificacaoDocumento(d));
+      const conferencia = conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, atual.anexos);
+      exigirConferencia(v.conferencia, conferencia);
+      this.conferirEncaminhamento(d, atual, conferencia);
+      const anterior = atual.deliberacoes.at(-1);
+      const novaRevisao = anterior?.revisao_conteudo === atual.revisao_conteudo && anterior.impressao_conferida !== conferencia.sha256;
+      const revisaoConteudo = atual.revisao_conteudo + (novaRevisao ? 1 : 0);
+      await tx.documento_versao.update({ where: { id: atual.id }, data: { conteudo: json(entrada.conteudo), revisao_conteudo: revisaoConteudo } });
+      await tx.deliberacao_ata.create({ data: { ...(mesa && { conferencia_votacao: json(conferirVotacao(mesa, r.participantes, rd.quorum_minimo, true)) }), mesa_id: mesa?.id, igreja_id: a.igreja_id, contexto_id: d.contexto_id, versao_id: atual.id, impressao_conferida: conferencia.sha256, revisao_conteudo: revisaoConteudo, reuniao_id: r.id, data: dataCivil(v.data), resultado: v.resultado, autoridade: v.autoridade, evidencia: v.evidencia } });
       await tx.documento.update({ where: { id }, data: { revisao: { increment: 1 } } });
       return { id, revisao: d.revisao + 1 };
     });
@@ -655,8 +833,10 @@ export class DocumentosService {
       const restritos = (await this.base.concessoes(tx, a, contexto)).some(g => g.pode_consultar_restritos);
       const linhas = await tx.$queryRaw<LinhaDocumento[]>`
         SELECT d.id, d.estado, d.revisao, d.versao_atual, d.tipo, d.numero, d.ano, d.sigla, d.identificacao_livro, d.criado_em,
-               d.restrito, d.encaminhado_em, m.nome AS modelo_nome, v.id AS versao_id, v.numero_original, v.assunto, v.data_documento
+               ${numeroFormatado} AS numero_formatado,
+               d.restrito, d.encaminhado_em, CASE WHEN v.congelado_em IS NOT NULL THEN ${tituloModeloHistorico} ELSE m.nome END AS modelo_nome, v.id AS versao_id, v.numero_original, v.assunto, v.data_documento
         FROM documento d
+        JOIN contexto_secretaria c ON c.id = d.contexto_id AND c.igreja_id = d.igreja_id
         LEFT JOIN documento_versao v ON v.documento_id = d.id AND v.numero = d.versao_atual
           AND v.igreja_id = d.igreja_id AND v.contexto_id = d.contexto_id
         LEFT JOIN modelo_documento_versao mv ON mv.id = v.modelo_versao_id AND mv.igreja_id = d.igreja_id AND mv.contexto_id = d.contexto_id
@@ -668,7 +848,9 @@ export class DocumentosService {
           ${estado === 'ENCAMINHADO' ? Prisma.sql`AND d.estado = 'EM_EDICAO' AND d.encaminhado_em IS NOT NULL` :
             estado === 'EM_EDICAO' ? Prisma.sql`AND d.estado = 'EM_EDICAO' AND d.encaminhado_em IS NULL` :
             estado ? Prisma.sql`AND d.estado::text = ${estado}` : Prisma.empty}
-          ${busca ? Prisma.sql`AND (strpos(lower(v.assunto), lower(${busca})) > 0 OR ${buscaNumero(busca)})` : Prisma.empty}
+          ${busca ? Prisma.sql`AND (strpos(lower(v.assunto), lower(${busca})) > 0 OR ${buscaNumero(busca)}
+            OR strpos(lower(${contextoDocumental}), lower(${busca})) > 0
+            OR strpos(lower(${pautaDocumental(restritos ? [contexto] : [])}), lower(${busca})) > 0)` : Prisma.empty}
           ${modelo ? Prisma.sql`AND m.id = ${modelo}` : Prisma.empty}
           ${de ? Prisma.sql`AND v.data_documento >= ${de}::date` : Prisma.empty}
           ${ate ? Prisma.sql`AND v.data_documento <= ${ate}::date` : Prisma.empty}
@@ -706,6 +888,7 @@ export class DocumentosService {
       const { somenteAtas, somenteConsultaDocumental } = await this.base.contextoDeAtas(tx, a, d.contexto_id, true);
       await tx.logs_atividades.create({ data: { igreja_id: a.igreja_id, usuario_id: a.sub, acao: 'CONSULTA', tabela_afetada: 'documento', registro_id: id } });
       const atual = d.versoes.find(v => v.numero === d.versao_atual);
+      if (atual) await this.artefatos.autorizarFontesSalvas(tx, a, d, atual);
       const pendencias: PendenciaTramitacao[] = [];
       let atuacao: { criar: boolean; preparar: boolean } | undefined = a.perfil === 'COMUM' ? { criar: false, preparar: false } : undefined;
       let sugestoes_arrolados: dto.VersaoInput['conteudo']['arrolados'] | undefined;
@@ -770,7 +953,28 @@ export class DocumentosService {
           }
         }
       }
-      return { ...d, atuacao, sugestoes_arrolados, tramitacao: { pendencias, data_futura: dataFutura, livros: livrosDisponiveis(), assinaturas: assinaturasDisponiveis() } };
+      const expedicoes = await tx.expedicao_documento.findMany({
+        where: { igreja_id: a.igreja_id, versao_id: { in: d.versoes.filter(v => v.congelado_em).map(v => v.id) } },
+        select: { versao_id: true, fuso_iana: true, arquivo_final_id: true, final_sha256: true, conferencia: { select: { arquivo_id: true } } },
+      });
+      const porVersao = new Map(expedicoes.map(e => [e.versao_id, e]));
+      const titulos = await tx.$queryRaw<{ id: string; titulo: string | null }[]>`
+        SELECT v.id, ${tituloModeloHistorico} AS titulo FROM documento_versao v
+        WHERE v.documento_id = ${id} AND v.igreja_id = ${a.igreja_id} AND v.congelado_em IS NOT NULL`;
+      const tituloPorVersao = new Map(titulos.map(v => [v.id, v.titulo]));
+      const versoes = d.versoes.map(({ conferencia_encaminhada: _, ...versao }) => {
+        const fonte = versao.fonte_congelada;
+        const expedicao = porVersao.get(versao.id);
+        const evidencias = expedicao && {
+          fuso_iana: expedicao.fuso_iana, via_final: !!expedicao.arquivo_final_id,
+          manifesto: !!expedicao.arquivo_final_id && !!expedicao.final_sha256,
+          digitalizacao: !!expedicao.conferencia?.arquivo_id,
+        };
+        if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte)) return { ...versao, evidencias };
+        const { renderizacao: _renderizacao, ...metadados } = fonte;
+        return { ...versao, evidencias, fonte_congelada: { ...metadados, titulo_modelo: tituloPorVersao.get(versao.id) ?? undefined } };
+      });
+      return { ...d, versoes, atuacao, sugestoes_arrolados, tramitacao: { pendencias, data_futura: dataFutura, livros: livrosDisponiveis(), assinaturas: assinaturasDisponiveis() } };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 }

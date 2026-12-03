@@ -105,9 +105,9 @@ integration('E07: assinatura e expedição por versão', () => {
       });
     }
     for (const [id, papel, tenant, pessoa] of [
-      [gestor, 'COMUM', igreja, gestor],
+      [gestor, 'ADMINISTRADOR', igreja, gestor],
       [vinculado, 'COMUM', igreja, vinculado],
-      [secretario, 'COMUM', igreja, null],
+      [secretario, 'ADMINISTRADOR', igreja, null],
       [admin, 'ADMINISTRADOR', igreja, null],
       [outraConta, 'ADMINISTRADOR', outraIgreja, null],
     ] as const) {
@@ -115,7 +115,8 @@ integration('E07: assinatura e expedição por versão', () => {
         data: {
           id,
           igreja_id: tenant,
-          nome_usuario: papel,
+          nome_usuario: id === gestor ? 'GESTOR' : papel,
+          conta_atuacao: id === vinculado,
           email_login: id === outraConta ? emails.get(vinculado)! : `${id}@example.invalid`,
           senha_hash: 'teste',
           perfil: papel,
@@ -148,6 +149,12 @@ integration('E07: assinatura e expedição por versão', () => {
       })
       .expect(201);
     const criar = [await habilitarAutorDeTeste(prisma, igreja, secretario), await habilitarAutorDeTeste(prisma, igreja, gestor)];
+    const preparador = await prisma.usuarios.findUniqueOrThrow({ where: { id: secretario } });
+    await prisma.competencia_secretaria.create({ data: {
+      igreja_id: igreja, contexto_id: contexto, usuario_id: secretario, pessoa_id: preparador.pessoa_id!, registrado_por_id: admin,
+      inicio: new Date('2020-01-01'), pode_aprovar: false, pode_deliberar: true, pode_consultar_restritos: false,
+      autoridade: 'Assembleia', evidencia: 'Preparação de documentos para o ensaio',
+    } });
     modelo = (
       await post('/secretaria/modelos', secretario)
         .send({
@@ -187,7 +194,7 @@ integration('E07: assinatura e expedição por versão', () => {
     }
   });
 
-  async function criar(modalidade: 'ELETRONICA' | 'FISICA', pessoas: string[], restrito = false, versaoModelo = modelo) {
+  async function criar(modalidade: 'ELETRONICA' | 'FISICA', pessoas: string[], restrito = false, versaoModelo = modelo, anexos: { arquivo_id: string; nome: string }[] = []) {
     const versao = {
       modelo_versao_id: versaoModelo,
       assunto: 'Conteúdo sintético E07',
@@ -195,7 +202,7 @@ integration('E07: assinatura e expedição por versão', () => {
       conteudo: {
         teor: '',
         campos: {},
-        anexos: [],
+        anexos,
         arrolados: pessoas.map((pessoa_id, i) => ({
           pessoa_id,
           papeis: ['PRESIDENTE'],
@@ -236,7 +243,8 @@ integration('E07: assinatura e expedição por versão', () => {
       .send(cmd(2))
       .expect(400);
     await post(`${url(id)}/aprovar`, gestor)
-      .send({ ...cmd(2), modalidade })
+      .send({ ...cmd(2), modalidade, conferencia: (await post(`${url(id)}/conferencia`, gestor)
+        .send({ revisao: 2, acao: 'aprovar' }).expect(201)).body.conferencia })
       .expect(201);
     const detalhe = (await get(url(id), gestor).expect(200)).body;
     const atual = detalhe.versoes[0];
@@ -370,7 +378,9 @@ integration('E07: assinatura e expedição por versão', () => {
 
   it('autentica o canal e a conta vinculada, serializa assinaturas e retoma a expedição', async () => {
     await criar('ELETRONICA', [opcional]);
-    const d = (await criar('ELETRONICA', [vinculado, convidado], true))!;
+    const dadosAnexo = Buffer.from('Evidência de homologação à disposição dos signatários.');
+    const arquivoId = (await post('/arquivos-privados', gestor).attach('file', dadosAnexo, 'evidencia.txt').expect(201)).body.id;
+    const d = (await criar('ELETRONICA', [vinculado, convidado], true, modelo, [{ arquivo_id: arquivoId, nome: 'evidencia.txt' }]))!;
     await expect(prisma.documento.update({ where: { id: d.id }, data: { estado: 'EXPEDIDO' } })).rejects.toThrow();
     await get(`${url(d.id)}/assinaturas`, outraConta).expect(404);
     const vinc = d.atual.arrolados.find((a) => a.pessoa_id === vinculado);
@@ -429,6 +439,9 @@ integration('E07: assinatura e expedição por versão', () => {
       manifesto_sha256: leitura1.manifesto_sha256,
     });
     expect(leitura2.manifesto_sha256).toBe(leitura1.manifesto_sha256);
+    expect(leitura1.anexos).toContainEqual(expect.objectContaining({ id: arquivoId, sha256: sha256(dadosAnexo) }));
+    const copiaAnexo = await post(`${portal}/arquivo`, vinculado).send({ ...escopo(t1), arquivo_id: arquivoId }).expect(201);
+    expect(copiaAnexo.body).toEqual(dadosAnexo);
     const decisao = { decisao: 'ASSINAR', consentimento: true };
     await post(`${portal}/decisao`)
       .send({ ...escopo(t2), ...decisao })
@@ -500,6 +513,9 @@ integration('E07: assinatura e expedição por versão', () => {
     const manifesto = (await arquivo(d.id, d.base.versao_id, 'manifesto').expect(200)).body;
     expect(manifesto.manifesto.arquivo_final.sha256).toBe(sha256(pdf));
     expect(manifesto.manifesto.aceite.manifesto.matriz.sha256).toBe(sha256(bons));
+    expect(manifesto.manifesto.aceite.manifesto.anexos).toEqual([
+      { id: arquivoId, nome: 'evidencia.txt', sha256: sha256(dadosAnexo), tamanho: dadosAnexo.length },
+    ]);
     await arquivo(d.id, d.base.versao_id, 'final', outraConta).expect(404);
     await get('/arquivos-privados/' + final.arquivo_final_id, gestor).expect(404);
     const revisao = (await get(url(d.id), gestor).expect(200)).body.revisao;

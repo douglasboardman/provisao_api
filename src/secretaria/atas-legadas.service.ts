@@ -182,6 +182,7 @@ export class AtasLegadasService {
           },
         });
         const conteudo = this.conteudo(v, [v.pdf]);
+        const fuso = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id }, select: { fuso_iana: true } });
         const agora = new Date();
         const versao = await tx.documento_versao.create({
           data: {
@@ -195,6 +196,7 @@ export class AtasLegadasService {
             conteudo: json(conteudo),
             fonte_congelada: json({
               numero: v.numero_original,
+              fuso_iana: fuso?.fuso_iana,
               contexto: { nome: contexto.orgao?.nome ?? contexto.nome },
               legado: {
                 autoridade: v.autoridade,
@@ -233,6 +235,7 @@ export class AtasLegadasService {
     return this.base.comando(a, 'EDITAR_DOCUMENTO_LEGADO', id, v, async tx => {
       const d = await this.base.documento(tx, a, id);
       await this.base.exigirEdicaoAtaLegada(tx, a, d.contexto_id);
+      const operador = await this.base.operador(tx, a);
       this.base.conferirRevisao(d.revisao, v.revisao);
       const atual = d.versoes.find(r => r.numero === d.versao_atual);
       if (d.estado !== 'LEGADA_CONFERIDA' || !atual || atual.modelo_versao_id !== null)
@@ -257,11 +260,21 @@ export class AtasLegadasService {
         numero_original: v.numero_original, assunto: v.assunto, data_documento: dataCivil(v.data_documento),
         livro_id: atual.livro_id, folhas_legadas: atual.folhas_legadas, reuniao_id: v.reuniao_id,
         conteudo: json(conteudo), fonte_congelada: json({ ...fonte, numero: v.numero_original,
+          revisao_transcricao: { versao_anterior_id: atual.id, revisada_em: agora, operador: operador.nome_usuario },
           legado: { ...fonte.legado, reuniao: { ...fonte.legado.reuniao, ...v.reuniao, data: dataReuniao,
             local: v.reuniao.local ?? dadosReuniao?.local ?? null, modalidade: reuniao?.modalidade ?? v.reuniao.modalidade } },
         }),
       } });
       await this.documentos.salvarArroladosAnexos(tx, a, nova.id, d.contexto_id, conteudo);
+      const pessoasMantidas = new Map(conteudo.arrolados.map(p => [p.pessoa_id, p]));
+      for (const arrolado of atual.arrolados) {
+        const mantido = pessoasMantidas.get(arrolado.pessoa_id);
+        if (!mantido) continue;
+        const retrato = { ...(arrolado.retrato as Prisma.JsonObject), fundamento: mantido.fundamento };
+        await tx.arrolado_documento.updateMany({
+          where: { versao_id: nova.id, pessoa_id: arrolado.pessoa_id }, data: { retrato: json(retrato) },
+        });
+      }
       await salvarResolucoes(tx, { ...escopo, versao_id: nova.id }, v.resolucoes);
       await tx.documento_versao.update({ where: { id: nova.id }, data: { congelado_em: agora } });
       await this.referencias.reatribuirNaEdicao(tx, a, id, id, nova.id, v.reatribuicao_atos);

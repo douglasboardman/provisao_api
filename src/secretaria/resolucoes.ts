@@ -108,22 +108,25 @@ export function nomeComCargos(retrato: unknown) {
 }
 
 export function resolucoesParaMatriz(resolucoes: Resolucao[], retratos: { pessoa_id: string; retrato: unknown }[]) {
-  const porPessoa = new Map(retratos.map((p) => [p.pessoa_id, p.retrato]));
-  const nomes = (pessoas: Resolucao['proponentes']) =>
-    pessoas
-      .map(({ arrolado }) => nomeComCargos(porPessoa.get(arrolado.pessoa_id) ?? arrolado.retrato))
-      .sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  return resolucoes.map((r) => ({
+  // Versões antigas podem ter o retrato preservado apenas no vínculo da resolução.
+  const historicos = resolucoes.flatMap(r => [...r.proponentes, ...r.dissidentes].map(p => p.arrolado));
+  return resolucoesDaEntrada(entradaResolucoes(resolucoes), [...historicos, ...retratos]);
+}
+
+export function resolucoesDaEntrada(resolucoes: ResolucaoInput[], retratos: { pessoa_id: string; retrato: unknown }[]) {
+  const porPessoa = new Map(retratos.map(p => [p.pessoa_id, p.retrato]));
+  const nomes = (ids: string[]) => ids.map(id => nomeComCargos(porPessoa.get(id))).sort((a,b) => a.localeCompare(b, 'pt-BR'));
+  return [...resolucoes].sort((a,b) => a.ordem - b.ordem).map(r => ({
     ordem: r.ordem,
     assunto: r.assunto,
     proposta: r.texto_proposta,
     deliberado: r.texto_deliberado,
     resultado: resultadosResolucao[r.resultado],
     eficaz: r.eficaz,
-    dataEfeito: r.data_efeito?.toISOString().slice(0, 10),
+    dataEfeito: r.data_efeito ?? undefined,
     secreta: r.votacao_secreta,
     apuracao: r.apuracao as ResolucaoInput['apuracao'],
-    proponentes: nomes(r.proponentes),
-    dissidentes: nomes(r.dissidentes),
+    proponentes: nomes(r.proponentes_pessoas_ids),
+    dissidentes: nomes(r.dissidentes_pessoas_ids),
   }));
 }

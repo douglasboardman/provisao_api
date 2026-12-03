@@ -5,7 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { execFileSync } from 'node:child_process';
 import { RascunhosService } from '../src/secretaria/rascunhos.service';
 import { ExpedicaoWorkerService } from '../src/secretaria/expedicao-worker.service';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import * as request from 'supertest';
@@ -24,6 +24,8 @@ integration('Atuação institucional por modelo', () => {
   const sessoesSemConvite: string[] = [];
   const chamada = (u: string, verbo: 'get' | 'post' | 'patch', rota: string) => request(app.getHttpServer())[verbo]('/secretaria/' + rota)
     .set('Cookie', cookies.get(u)!).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
+  const conferirDecisao = async (usuario: string, rota: string, revisao: number, acao: 'aprovar' | 'deliberar') =>
+    (await chamada(usuario, 'post', rota + '/conferencia').send({ revisao, acao }).expect(201)).body.conferencia;
   const base = { perfil: 'GERAL', contexto: 'ASSEMBLEIA_GERAL', motivador: 'OPCIONAL', resolucoes: 'OPCIONAL', campos_obrigatorios: [], cargos_obrigatorios: [], papeis_obrigatorios: [] };
   const publicar = (tipo: string, finalidade: string, criar: string[], preparar: string[], assinar: string[] = []) =>
     chamada(secretario, 'post', 'modelos').send({ publicar: true, idempotencia: randomUUID(), nome: finalidade, contexto_id: contexto,
@@ -33,6 +35,14 @@ integration('Atuação institucional por modelo', () => {
   const criar = (u: string, modelo: string, r: string | null, acao = 'criar') => chamada(u, 'post', 'documentos').send({
     contexto_id: contexto, acao, versao: entrada(modelo, r), restrito: false, idempotencia: randomUUID(),
   });
+  async function criarPlanejamento(contexto_id: string) {
+    const modelo = await db.modelo_reuniao.create({ data: { contexto_id, igreja_id: igreja, finalidade: 'Reunião de teste',
+      configuracao: { tipo: 'Ordinária', natureza: 'Mista', obrigatoria: false, periodicidade: 'Conforme a necessidade',
+        referencia: 'Integrantes do órgão/unidade', orgaos_participantes: [], primeira: 'Qualquer número', segunda: 'Não prevista',
+        antecedencia_dias: null, intervalo_minutos: null, minimo_anual: null, colegiado: 'Colegiado', fundamentacao: 'Regimento', observacao: '' } } });
+    return { modelo_reuniao_id: modelo.id, formato: 'Presencial', carater: 'Regular', convocacao: 'Primeira' };
+  }
+  let planejamento: Awaited<ReturnType<typeof criarPlanejamento>>;
   async function operador(nome: string, comum = false) {
     const pessoa = await db.pessoas.create({
       data: {
@@ -63,6 +73,7 @@ integration('Atuação institucional por modelo', () => {
     documento: string,
     signatarios: { pessoa: string; usuario?: string }[],
     tokenDoConvite: (id: string) => string,
+    depoisDoPrimeiroAceite?: () => Promise<unknown>,
   ) {
     const rota = 'documentos/' + documento;
     const ficha = async () => (await chamada(autoridade, 'get', rota).expect(200)).body;
@@ -121,6 +132,7 @@ integration('Atuação institucional por modelo', () => {
         await portal('decisao')
           .send({ ...escopo, decisao: 'ASSINAR', consentimento: true })
           .expect(201);
+      if (s === signatarios[0]) await depoisDoPrimeiroAceite?.();
     }
     for (let i = 0; i < 30 && (await ficha()).estado !== 'EXPEDIDO'; i++)
       await app.get(ExpedicaoWorkerService).executarUm();
@@ -135,6 +147,7 @@ integration('Atuação institucional por modelo', () => {
   }
   beforeAll(async () => {
     if (process.env.DATABASE_URL !== 'postgresql://provisao_test:provisao_test@127.0.0.1:55439/provisao_test?schema=public') throw new Error('Exige banco descartável E00.');
+    process.env.EMAIL_OUTBOX_KEY ??= randomBytes(32).toString('hex');
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     if (process.env.E00_NAVEGADOR === '1') {
       app.enableCors({ origin: origemFrontend, credentials: true });
@@ -151,7 +164,7 @@ integration('Atuação institucional por modelo', () => {
     }
     for (const [id, pessoa_id] of [[presidente, pPastor], [secretario, pSecretario]]) {
       await db.pessoas.create({ data: { id: pessoa_id, igreja_id: igreja, nome_completo: 'Pessoa ' + id, data_nascimento: new Date('1980-01-01'), sexo: 'MASCULINO' } });
-      await db.usuarios.create({ data: { id, pessoa_id, igreja_id: igreja, nome_usuario: 'Operador', email_login: id + '@example.invalid', perfil: 'COMUM', senha_hash: 'inutilizavel' } });
+      await db.usuarios.create({ data: { id, pessoa_id, igreja_id: igreja, nome_usuario: 'Operador institucional', email_login: id + '@example.invalid', perfil: 'ADMINISTRADOR', senha_hash: 'inutilizavel' } });
       cookies.set(id, 'provisao_session=' + await app.get(SessionService).create(id, igreja, 0));
     }
     const orgao = await db.orgao_interno.create({ data: { igreja_id: igreja, nome: 'Conselho', tipo: 'CONSELHO', constituicao: 'OFICIAL', finalidade: 'Conselho', data_criacao: inicio, criador_id: secretario } });
@@ -187,8 +200,18 @@ integration('Atuação institucional por modelo', () => {
     expect(disputa.map(r => r.status).sort()).toEqual([201,409]);
     ocupacao = disputa.find(r => r.status === 201)!.body.ocupacao_id;
     expect(await db.referencia_ata_institucional.count({ where: { versao_id: ata.id } })).toBe(2);
-    const dados = { restrito: false, modalidade: 'AGO', data: dia, local: 'Templo', inicio: null, fim: null, pauta: 'Pauta', competencia: 'Assembleia', universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, fundamento_quorum: '', resultado: '', participantes: [] };
-    reuniao = (await chamada(presidente,'post','reunioes').send({ contexto_id: contexto, dados, idempotencia: randomUUID() }).expect(201)).body.id;
+    // A operação administrativa exige competência pessoal também no contexto da assembleia.
+    await db.competencia_secretaria.createMany({ data: [contexto, contextoConselho].flatMap(contexto_id =>
+      [[presidente, pPastor], [secretario, pSecretario]].map(([usuario_id, pessoa_id]) => ({
+        igreja_id: igreja, contexto_id, usuario_id, pessoa_id, registrado_por_id: secretario, inicio,
+        pode_deliberar: true, pode_aprovar: false, pode_consultar_restritos: false, autoridade: 'Conselho', evidencia: 'Preparação do cenário',
+      }))) });
+    planejamento = await criarPlanejamento(contexto);
+    const dados = { ...planejamento, restrito: false, modalidade: 'AGO', data: dia, local: 'Templo', inicio: null, fim: null, pauta: 'Pauta', competencia: 'Assembleia', universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, fundamento_quorum: '', resultado: '', participantes: [] };
+    const respostaReuniao = await chamada(presidente, 'post', 'reunioes').send({ contexto_id: contexto, dados, idempotencia: randomUUID() });
+    expect(respostaReuniao.body).toMatchObject({ id: expect.any(String) });
+    expect(respostaReuniao.status).toBe(201);
+    reuniao = respostaReuniao.body.id;
   });
   afterAll(async () => { await navegador?.fechar(); if (app) await app.close(); });
 
@@ -199,9 +222,9 @@ integration('Atuação institucional por modelo', () => {
     await db.documento_versao.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, documento_id: documento.id,
       numero: 1, assunto: 'Deliberação de teste', conteudo: { teor: 'Teor reservado' },
       data_documento: inicio, modelo_versao_id: prova.modelo_versao_id } });
-    const semMandato = await operador('Secretário com competência técnica');
+    const semMandato = await operador('Secretário com competência técnica', true);
     await db.competencia_secretaria.create({ data: { igreja_id: igreja, contexto_id: contextoConselho,
-      usuario_id: semMandato.usuario, pessoa_id: semMandato.pessoa, pode_consultar_restritos: true, pode_aprovar: false, pode_deliberar: false,
+      usuario_id: semMandato.usuario, pessoa_id: semMandato.pessoa, geracao_vinculo: 0, pode_consultar_restritos: true, pode_aprovar: false, pode_deliberar: false,
       registrado_por_id: presidente, inicio, autoridade: 'Igreja', evidencia: 'Teste' } });
     const rota = 'documentos/' + documento.id;
     const restringir = { restrito: true, revisao: documento.revisao, idempotencia: randomUUID() };
@@ -222,12 +245,12 @@ integration('Atuação institucional por modelo', () => {
       expect(contextos).toContainEqual(expect.objectContaining({ id: contextoConselho, somente_atas: true, pode_classificar_ata: true }));
       expect(await listar(secretario)).toContain(documento.id);
       await chamada(secretario, 'get', rota).expect(200);
-      await chamada(secretario, 'get', 'locais').expect(403);
+      await chamada(secretario, 'get', 'locais').expect(200);
       await chamada(secretario, 'post', rota + '/sigilo')
         .send({ restrito: false, revisao: documento.revisao + 1, idempotencia: randomUUID() }).expect(201);
       await chamada(semMandato.usuario, 'get', rota).expect(200);
     } finally {
-      await db.usuarios.update({ where: { id: secretario }, data: { perfil: 'COMUM' } });
+      await db.usuarios.update({ where: { id: secretario }, data: { perfil: 'ADMINISTRADOR' } });
       cookies.set(secretario, sessaoAnterior);
     }
   });
@@ -285,7 +308,7 @@ integration('Atuação institucional por modelo', () => {
   it('emite folhas históricas e instala a mesa com pastor, eleição pastoral e ausência', async () => {
     const eleita = await db.pessoas.create({ data: { igreja_id: igreja, nome_completo: 'Secretária eleita', sexo: 'FEMININO', data_nascimento: inicio } });
     await db.eventos_membresia.create({ data: { igreja_id: igreja, pessoa_id: eleita.id, data_evento: inicio, tipo_evento: 'ADMISSAO', rol: 'NAO_COMUNGANTES', motivacao_evento: 'BATISMO_NA_INFANCIA' } });
-    const dados = { restrito: false, modalidade: 'AGO', data: dia, local: 'Templo', inicio: null, fim: null, pauta: 'Preparação da assembleia',
+    const dados = { ...planejamento, restrito: false, modalidade: 'AGO', data: dia, local: 'Templo', inicio: null, fim: null, pauta: 'Preparação da assembleia',
       competencia: 'Assembleia', universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, fundamento_quorum: '', resultado: '', participantes: [] };
     const nova = async () => (await chamada(presidente,'post','reunioes').send({ contexto_id: contexto, dados, idempotencia: randomUUID() }).expect(201)).body.id;
     const id = await nova();
@@ -314,7 +337,11 @@ integration('Atuação institucional por modelo', () => {
     expect(camposMesa).toHaveLength(3);
     const mm = (await chamada(secretario,'post','modelos').send({ contexto_id: contexto, publicar: true, nome: 'Ata da sessão', tipo: 'ATA', finalidade: 'ATA_AGO',
       idempotencia: randomUUID(), configuracao: { ...base, obrigatorios_biblioteca: camposMesa.map(c => c.id), atuacao: { criar: ['PRESIDENCIA_CONSELHO'], preparar: [cargo], assinar: [] } } }).expect(201)).body;
-    const minuta = (await criar(secretario,mm.versao_id,id,'preparar').expect(201)).body;
+    const versaoSessao = entrada(mm.versao_id, id);
+    const minuta = (await chamada(secretario, 'post', 'documentos').send({ contexto_id: contexto, acao: 'preparar', restrito: false,
+      idempotencia: randomUUID(), versao: { ...versaoSessao, conteudo: { ...versaoSessao.conteudo, efetivos: {
+        inicio: dia + 'T00:00:00Z', fim: dia + 'T00:01:00Z', local: 'Templo', presentes: 3, habilitados_presentes: 1, universo: 4,
+      } } } }).expect(201)).body;
     expect((await chamada(secretario,'get','documentos/'+minuta.id).expect(200)).body.versoes[0].conteudo.redator_ata).toBeNull();
     const acesso = await db.competencia_secretaria.create({ data: { igreja_id: igreja, usuario_id: secretario, contexto_id: contexto, pessoa_id: pSecretario,
       inicio, registrado_por_id: presidente, pode_instalar_mesa: true, pode_aprovar: false, pode_deliberar: true, pode_consultar_restritos: false, autoridade: 'Igreja', evidencia: 'Designação para instalação' } });
@@ -326,7 +353,7 @@ integration('Atuação institucional por modelo', () => {
       confirmar_presencas: [pPastor, eleita.id, pSecretario], votantes_confirmados: [pSecretario], universo: 4, quorum: { minimo: 1, competencia: 'Assembleia', fundamento: 'Conferência dos presentes' }, motivo: 'PRESIDENCIA_INSTITUCIONAL', fundamento: 'Eleição registrada', vigente_desde: dia+'T00:00:00Z' };
     await chamada(presidente,'post',rota+'/mesa').send(cmd).expect(403);
     await chamada(secretario,'post',rota+'/mesa').send({ ...cmd, confirmar_presencas: [pPastor] }).expect(400);
-    const insuficiente = { ...cmd, quorum: { ...cmd.quorum, minimo: 2 }, idempotencia: randomUUID() };
+    const insuficiente = { ...cmd, votantes_confirmados: [], idempotencia: randomUUID() };
     await chamada(secretario,'post',rota+'/mesa').send({...cmd,votantes_confirmados:undefined}).expect(400);
     const recusada = await chamada(secretario, 'post', rota + '/mesa').send(insuficiente).expect(400);
     expect(recusada.body.message).toContain('quórum');
@@ -335,7 +362,7 @@ integration('Atuação institucional por modelo', () => {
     const lerAta = async () => (await chamada(secretario,'get','documentos/'+minuta.id).expect(200)).body.versoes[0];
     expect((await lerAta()).conteudo.redator_ata.pessoa_id).toBe(eleita.id);
     const documento = (await chamada(secretario,'get','documentos/'+minuta.id).expect(200)).body;
-    await chamada(secretario,'post','documentos/'+minuta.id+'/deliberar').send({ revisao: documento.revisao, reuniao_id: id, resultado: 'APROVADA',
+    await chamada(secretario,'post','documentos/'+minuta.id+'/deliberar').send({ conferencia: await conferirDecisao(secretario, 'documentos/' + minuta.id, documento.revisao, 'deliberar'), revisao: documento.revisao, reuniao_id: id, resultado: 'APROVADA',
       autoridade: 'Assembleia', evidencia: 'Leitura em sessão', data: dia, idempotencia: randomUUID() }).expect(201);
     const troca = { ...cmd, revisao: 2, idempotencia: randomUUID(), presidente_oficial_id: oficial.id, secretario_id: pPastor,
       confirmar_presencas: [pSecretario,pPastor], criterio_presidencia: { impedimentos: [], determinacao_presbiterio: 'Ato específico para a eleição pastoral' }, motivo: 'ELEICAO_PASTORAL', vigente_desde: new Date().toISOString() };
@@ -362,7 +389,7 @@ integration('Atuação institucional por modelo', () => {
 
   it('exige a ordem da presidência e distingue votação da presença na sessão', async () => {
     const id = (await chamada(presidente,'post','reunioes').send({ contexto_id:contexto, idempotencia:randomUUID(),
-      dados:{ restrito:false, modalidade:'AGO',data:dia,local:'Templo',pauta:'Pauta',competencia:'Assembleia',
+      dados:{ ...planejamento, restrito:false, modalidade:'AGO',data:dia,local:'Templo',pauta:'Pauta',competencia:'Assembleia',
         universo_informado:0,quorum_minimo:0,quorum_conferido:false,fundamento_quorum:'',resultado:'',participantes:[] } }).expect(201)).body.id;
     const pastor = await db.oficial.findFirstOrThrow({where:{pessoa_id:pPastor,igreja_id:igreja}});
     const novo = await operador('Pastor auxiliar');
@@ -385,7 +412,7 @@ integration('Atuação institucional por modelo', () => {
       await instalar({}).expect(400);
       const criterio_presidencia = { impedimentos:[{oficial_id:pastor.id,motivo:'AUSENTE',fundamento:'Ausência registrada'}] };
       await instalar({criterio_presidencia,votantes_confirmados:[pSecretario,novo.pessoa]}).expect(400);
-      expect((await instalar({criterio_presidencia}).expect(400)).body.message).toMatch(/Votantes presentes/);
+      expect((await instalar({criterio_presidencia,votantes_confirmados:[]}).expect(400)).body.message).toMatch(/quórum/);
       await instalar({criterio_presidencia,quorum:{minimo:1,competencia:'Assembleia',fundamento:'Rol conferido'}}).expect(201);
       expect((await chamada(presidente,'get',path).expect(200)).body.votacao).toMatchObject({presentes:2,votantes_presentes:[pSecretario]});
     } finally {
@@ -403,6 +430,7 @@ integration('Atuação institucional por modelo', () => {
       const email = jest.spyOn(app.get(EmailService), 'sendAssemblyInvitation').mockResolvedValue(undefined);
       const convites = jest.spyOn(fila, 'enqueueAssembly'),
         assinaturas = jest.spyOn(fila, 'enqueueSignature');
+      const contasDaSessao: string[] = [];
       try {
         const guest = await db.pessoas.create({
           data: {
@@ -425,7 +453,7 @@ integration('Atuação institucional por modelo', () => {
               idempotencia: randomUUID(),
               dados: {
                 restrito: false,
-                modalidade: 'AGO',
+                ...planejamento, modalidade: 'AGO',
                 data: dia,
                 local: 'Templo',
                 pauta: 'Pauta',
@@ -459,7 +487,11 @@ integration('Atuação institucional por modelo', () => {
         });
         const institucional = motivo === 'PRESIDENCIA_INSTITUCIONAL';
         const pessoaPresidente = institucional ? pPastor : pSecretario;
-        const presidenteDaMesa = institucional ? presidente : secretario;
+        const pessoalMesa = await db.usuarios.create({ data: { igreja_id: igreja, pessoa_id: pessoaPresidente,
+          perfil: 'COMUM', conta_atuacao: true, email_login: randomUUID() + '@example.invalid', nome_usuario: 'Presidente da sessão', senha_hash: 'inutilizavel' } });
+        const presidenteDaMesa = pessoalMesa.id;
+        contasDaSessao.push(presidenteDaMesa);
+        cookies.set(presidenteDaMesa, 'provisao_session=' + await app.get(SessionService).create(presidenteDaMesa, igreja, 0));
         const oficial = await db.oficial.findFirstOrThrow({ where: { pessoa_id: pessoaPresidente } });
         const auxiliar = await operador('Primeiro secretário eleito', true);
         const edital = (await publicar('OUTRO', 'CONVOCACAO', ['PRESIDENCIA_CONSELHO'], []).expect(201)).body;
@@ -495,7 +527,7 @@ integration('Atuação institucional por modelo', () => {
           .send({ ...cmdEdital, revisao: 1, idempotencia: randomUUID() })
           .expect(201);
         await chamada(instalador, 'post', 'documentos/' + convocacao + '/aprovar')
-          .send({ ...cmdEdital, revisao: 2, idempotencia: randomUUID(), modalidade: 'ELETRONICA' })
+          .send({ conferencia: await conferirDecisao(instalador, 'documentos/' + convocacao, 2, 'aprovar'), ...cmdEdital, revisao: 2, idempotencia: randomUUID(), modalidade: 'ELETRONICA' })
           .expect(201);
         const tokenAssinatura = (id: string) => assinaturas.mock.calls.find((c) => c[1] === id)![2];
         const expedida = await assinarEExpedir(
@@ -504,6 +536,7 @@ integration('Atuação institucional por modelo', () => {
           [{ pessoa: pPastor, usuario: presidente }],
           tokenAssinatura,
         );
+        await db.pessoas.update({ where: { id: pessoaPresidente }, data: { email: pessoalMesa.email_login } });
         await db.eventos_membresia.create({
           data: {
             igreja_id: igreja,
@@ -530,6 +563,7 @@ integration('Atuação institucional por modelo', () => {
             email_login:randomUUID()+'@example.invalid',nome_usuario:'Secretário do Conselho',senha_hash:'inutilizavel'}});
           cookies.set(u.id,'provisao_session='+await app.get(SessionService).create(u.id,igreja,0));
           redator = u.id;
+          contasDaSessao.push(u.id);
           await criar(redator,m.versao_id,r).expect(403);
         }
         const d = (await criar(redator, m.versao_id, r, 'preparar').expect(201)).body;
@@ -629,9 +663,12 @@ integration('Atuação institucional por modelo', () => {
         const f = async () => (await ficha(id, cookie).expect(200)).body;
         const gravar = async (acao: string, dados: object) => {
           const s = await f();
+          const revisoes = { revisao: s.revisao, revisao_reuniao: s.revisao_reuniao };
+          const conferencia = acao === 'decidir' ? (await portal('/minha-assembleia/conferencia?acesso=' + id)
+            .set('Cookie', cookie).send(revisoes).expect(201)).body.conferencia : undefined;
           return portal('/minha-assembleia/' + acao + '?acesso=' + id)
             .set('Cookie', cookie)
-            .send({ revisao: s.revisao, revisao_reuniao: s.revisao_reuniao, ...dados })
+            .send({ ...revisoes, conferencia, ...dados })
             .expect(201);
         };
         const s = await f();
@@ -704,9 +741,23 @@ integration('Atuação institucional por modelo', () => {
             },
           ],
         });
-        await gravar('leitura', { fim: new Date().toISOString() });
-        expect((await f()).encaminhada).toBe(true);
-        await gravar('decidir', { resultado: 'APROVADA', evidencia: 'Ata lida e aprovada em sessão.' });
+        await db.pessoas.update({ where: { id: guest.id }, data: { nome_completo: 'Nome conferido na leitura' } });
+        await gravar('leitura', { local: 'Templo', presentes: s.votacao.presentes, fim: new Date().toISOString() });
+        const leitura = await f();
+        const revisoes = { revisao: leitura.revisao, revisao_reuniao: leitura.revisao_reuniao };
+        const recibo = (await portal('/minha-assembleia/conferencia?acesso=' + id).set('Cookie', cookie).send(revisoes).expect(201)).body.conferencia;
+        await db.pessoas.update({ where: { id: guest.id }, data: { nome_completo: guest.nome_completo } });
+        await portal('/minha-assembleia/decidir?acesso=' + id).set('Cookie', cookie)
+          .send({ ...revisoes, resultado: 'APROVADA', evidencia: 'Ata lida em sessão.', conferencia: recibo }).expect(409);
+        expect(await f()).toMatchObject({ encaminhada: true, secretario: guest.nome_completo,
+          arrolados_documentais: { [guest.id]: { nome: 'Nome conferido na leitura' } } });
+        await db.pessoas.update({ where: { id: guest.id }, data: { nome_completo: 'Nome conferido na leitura' } });
+        const voto = { ...revisoes, resultado: 'APROVADA', evidencia: 'Ata lida e aprovada em sessão.', conferencia: recibo };
+        const decidir = () => portal('/minha-assembleia/decidir?acesso=' + id).set('Cookie', cookie).send(voto).expect(201);
+        const [primeiroRegistro, repeticao] = await Promise.all([decidir(), decidir()]);
+        expect(repeticao.body).toEqual(primeiroRegistro.body);
+        expect((await decidir()).body).toEqual(primeiroRegistro.body);
+        expect(await db.deliberacao_ata.count({ where: { versao_id: v.id, acesso_assembleia_id: id } })).toBe(1);
         const anterior = await f();
         const reabrir = {
           mesa_id: mesa,
@@ -728,10 +779,11 @@ integration('Atuação institucional por modelo', () => {
           ).body.id,
         ).toBe(nova);
         await ficha(id, cookie).expect(403);
+        await db.pessoas.update({ where: { id: guest.id }, data: { nome_completo: guest.nome_completo } });
         id = nova;
         cookie = await ativar(id);
         expect((await f()).decisao).toBeNull();
-        await gravar('leitura', { fim: anterior.fim });
+        await gravar('leitura', { local: anterior.local, presentes: anterior.votacao.presentes, fim: anterior.fim });
         if (navegador) await navegador.registrarDecisao(id, cookie);
         else await gravar('decidir', { resultado: 'APROVADA', evidencia: 'Revisão lida e aprovada.' });
         const decisao = await db.deliberacao_ata.findFirstOrThrow({
@@ -748,7 +800,7 @@ integration('Atuação institucional por modelo', () => {
           modalidade: 'ELETRONICA',
         };
         await chamada(instalador, 'post', 'documentos/' + d.id + '/aprovar')
-          .send(cmd)
+          .send({ ...cmd, conferencia: await conferirDecisao(instalador, 'documentos/' + d.id, cmd.revisao, 'aprovar') })
           .expect(201);
         await ficha(id, cookie).expect(403);
         await assinarEExpedir(
@@ -756,6 +808,7 @@ integration('Atuação institucional por modelo', () => {
           d.id,
           [{ pessoa: guest.id }, { pessoa: pessoaPresidente, usuario: presidenteDaMesa }],
           tokenAssinatura,
+          () => db.pessoas.update({ where: { id: guest.id }, data: { nome_completo: 'Nome alterado depois da primeira assinatura' } }),
         );
         expect(
           (
@@ -776,6 +829,7 @@ integration('Atuação institucional por modelo', () => {
         ).toBe(pPastor);
         await db.competencia_secretaria.update({ where: { id: comp.id }, data: { fim: new Date(dia) } });
       } finally {
+        await db.usuarios.updateMany({ where: { id: { in: contasDaSessao } }, data: { conta_atuacao: false } });
         email.mockRestore();
         convites.mockRestore();
         assinaturas.mockRestore();
@@ -875,7 +929,7 @@ integration('Atuação institucional por modelo', () => {
       }
       const medicao = await chamada(presidente,'post',rotaDoc+'/medicao-livro').send({revisao:2}).expect(201);
       await concluirRenderizacao(medicao.body.id);
-      await chamada(presidente,'post',rotaDoc+'/aprovar').send({...cmd(2),modalidade:'FISICA'}).expect(201);
+      await chamada(presidente,'post',rotaDoc+'/aprovar').send({conferencia: await conferirDecisao(presidente, rotaDoc, 2, 'aprovar'), ...cmd(2),modalidade:'FISICA'}).expect(201);
       const matriz = await db.trabalho_renderizacao.findFirstOrThrow({where:{versao_id:salvo.id, finalidade:'MATRIZ_APROVADA'}});
       await concluirRenderizacao(matriz.id);
       const ass = (await chamada(presidente,'get',rotaDoc).expect(200)).body;
@@ -922,7 +976,7 @@ integration('Atuação institucional por modelo', () => {
         data: { igreja_id: igreja, orgao_id: orgao.id, tipo: 'ORGAO', nome: orgao.nome, sigla: 'JD' },
       });
       async function eleger(codigo: string, nome: string) {
-        const titular = await operador(nome);
+        const titular = await operador(nome, true);
         const cargoDaJunta = await db.cargo_orgao.create({
           data: { igreja_id: igreja, orgao_id: orgao.id, codigo, nome, funcao: codigo },
         });
@@ -1001,7 +1055,7 @@ integration('Atuação institucional por modelo', () => {
       const local = await db.local_reuniao.create({ data: { igreja_id: igreja, descritivo: 'Salão da Junta' } });
       const dados = {
         restrito: false,
-        modalidade: 'REGULAR',
+        ...await criarPlanejamento(junta.id), modalidade: 'REGULAR',
         situacao: 'AGENDADA',
         data: dia,
         horario_previsto: '18:00',
@@ -1012,6 +1066,8 @@ integration('Atuação institucional por modelo', () => {
           .send({ contexto_id: junta.id, local_id: local.id, dados, idempotencia: randomUUID() })
           .expect(201)
       ).body.id;
+      const aberturaJunta = new Date(Date.now() - 3600000).toISOString();
+      const encerramentoJunta = new Date().toISOString();
       const mesa = [lider, escrivao].map((t, i) => ({
         pessoa_id: t.pessoa,
         papeis: [i === 0 ? 'PRESIDENTE' : 'SECRETARIO'],
@@ -1032,7 +1088,9 @@ integration('Atuação institucional por modelo', () => {
             conteudo: {
               ...versao.conteudo,
               arrolados: ata ? mesa : [mesa[0]],
-              ...(ata && { redator_ata: { pessoa_id: escrivao.pessoa } }),
+              ...(ata && { redator_ata: { pessoa_id: escrivao.pessoa }, efetivos: {
+                inicio: aberturaJunta, fim: encerramentoJunta, local: 'Sede da Junta', presentes: 2, habilitados_presentes: 2, universo: 2,
+              } }),
             },
           },
         });
@@ -1047,13 +1105,13 @@ integration('Atuação institucional por modelo', () => {
         }));
       await chamada(lider.usuario, 'post', 'reunioes')
         .send({ contexto_id: conselho.id, local_id: local.id, dados, idempotencia: randomUUID() })
-        .expect(403);
+        .expect(404);
       await db.competencia_secretaria.create({
         data: {
           igreja_id: igreja,
           contexto_id: junta.id,
           usuario_id: lider.usuario,
-          pessoa_id: lider.pessoa,
+          pessoa_id: lider.pessoa, geracao_vinculo: 0,
           registrado_por_id: secretario,
           inicio,
           pode_aprovar: true,
@@ -1073,15 +1131,15 @@ integration('Atuação institucional por modelo', () => {
       let signatarioComum: { pessoa: string; usuario: string };
       const expedir = async (id: string, ata: boolean) => {
         const rota = 'documentos/' + id;
-        await chamada(ata ? escrivao.usuario : lider.usuario, 'post', rota + '/encaminhar')
+        await chamada(ata ? signatarioComum.usuario : lider.usuario, 'post', rota + '/encaminhar')
           .send(ato(1))
           .expect(201);
         if (ata)
           await chamada(lider.usuario, 'post', rota + '/deliberar')
-            .send({ ...ato(2), reuniao_id: evento, resultado: 'APROVADA', data: dia })
+            .send({ conferencia: await conferirDecisao(lider.usuario, rota, 2, 'deliberar'), ...ato(2), reuniao_id: evento, resultado: 'APROVADA', data: dia })
             .expect(201);
         await chamada(lider.usuario, 'post', rota + '/aprovar')
-          .send({ ...ato(ata ? 3 : 2), modalidade: 'ELETRONICA' })
+          .send({ conferencia: await conferirDecisao(lider.usuario, rota, ata ? 3 : 2, 'aprovar'), ...ato(ata ? 3 : 2), modalidade: 'ELETRONICA' })
           .expect(201);
         return assinarEExpedir(lider.usuario, id, ata ? [signatarioComum, lider] : [lider], token);
       };
@@ -1096,8 +1154,8 @@ integration('Atuação institucional por modelo', () => {
           dados: {
             ...dados,
             situacao: 'ENCERRADA',
-            inicio: dia + 'T18:00:00Z',
-            fim: dia + 'T19:00:00Z',
+            inicio: aberturaJunta,
+            fim: encerramentoJunta,
             itens_pauta: [{ ...dados.itens_pauta[0], id: ficha.itens_pauta[0].id }],
             competencia: 'Junta',
             participantes: mesa.map((p) => ({ pessoa_id: p.pessoa_id, presente: true, papeis: p.papeis })),
@@ -1113,7 +1171,7 @@ integration('Atuação institucional por modelo', () => {
       await navegador?.consultarJunta(junta.id, cookies.get(escrivao.usuario)!, 'secretario');
       const ata = (await documento(escrivao.usuario, ataModelo.versao_id, true).expect(201)).body.id;
       const { email_login } = await db.usuarios.update({ where: { id: escrivao.usuario },
-        data: { email_login: randomUUID() + '@example.invalid' }, select: { email_login: true } });
+        data: { conta_atuacao: false, email_login: randomUUID() + '@example.invalid' }, select: { email_login: true } });
       const emailIndividual = (await db.pessoas.findUniqueOrThrow({where:{id:escrivao.pessoa}})).email!;
       expect(emailIndividual).not.toBe(email_login);
       const u = await db.usuarios.create({ data: { igreja_id: igreja, pessoa_id: escrivao.pessoa, perfil: 'COMUM', conta_atuacao: true,
@@ -1125,7 +1183,7 @@ integration('Atuação institucional por modelo', () => {
       await expedir(ata, true);
       const ontem = new Date(Date.parse(dia) - 86400000);
       await db.mandato_oficial.update({ where: { id: escrivao.mandato }, data: { termino_previsto: ontem } });
-      await documento(escrivao.usuario, ataModelo.versao_id, true).expect(403);
+      await documento(escrivao.usuario, ataModelo.versao_id, true).expect(404);
       await documento(u.id, ataModelo.versao_id, true).expect(404);
     } finally {
       fila.mockRestore();
@@ -1198,7 +1256,7 @@ integration('Atuação institucional por modelo', () => {
       const modelo = (await http('post','modelos').send({ contexto_id: contexto, nome: 'Edital com pauta', finalidade:'CONVOCACAO', tipo:'OUTRO', publicar:true, idempotencia:randomUUID(), configuracao: { ...base, vinculo_reuniao:'OBRIGATORIO', composicao_padrao: composicao, atuacao:{criar:['PRESIDENCIA_CONSELHO'],preparar:[],assinar:[]} } }).expect(201)).body;
       const local = await db.local_reuniao.create({data:{igreja_id:igreja, descritivo:'Salão do Conselho'}});
       const futura = new Date(Date.now() + 7 * 86400000).toISOString().slice(0,10);
-      const agenda = { local_id: local.id, dados:{ situacao:'AGENDADA', restrito:false, modalidade:'AGO', data:futura, horario_previsto:'19:30', itens_pauta:[{descricao:'Orçamento', proponente_id:null},{descricao:'Visitas',proponente_id:null}] } };
+      const agenda = { local_id: local.id, dados:{ situacao:'AGENDADA', ...planejamento, restrito:false, modalidade:'AGO', data:futura, horario_previsto:'19:30', itens_pauta:[{descricao:'Orçamento', proponente_id:null},{descricao:'Visitas',proponente_id:null}] } };
       const nota = { tipo:'texto', multiplo:false, origem:{tipo:'manual'}, ajustado_manualmente:true, valor:'Observação conservada' };
       const versao = { ...entrada(modelo.versao_id,null), conteudo: { teor:'',campos:{}, anexos:[], valores:{[campo('OBSERVACOES')]:nota}, arrolados:[{ pessoa_id:pPastor, papeis:['PRESIDENTE'], assina:true, obrigatorio:true, responsavel:true, fundamento:'Presidência' }] } };
       const pedido = { contexto_id:contexto, restrito:false, idempotencia:randomUUID(), retomar_convocacao:true, agendamento:agenda, versao };
@@ -1234,7 +1292,7 @@ integration('Atuação institucional por modelo', () => {
       expect((await ler()).versoes[0].conteudo.valores[campo('OBSERVACOES')]).toEqual(nota);
       await db.competencia_secretaria.create({data:{igreja_id:igreja, contexto_id:contexto, usuario_id:presidente, pessoa_id:pPastor, registrado_por_id:secretario,inicio, pode_aprovar:true, pode_deliberar:false, pode_consultar_restritos:false, autoridade:'Conselho', evidencia:'Ato'}});
       await http('post',rota+'/encaminhar').send(cmd(2)).expect(201);
-      await http('post',rota+'/aprovar').send({...cmd(3),modalidade:'FISICA'}).expect(201);
+      await http('post',rota+'/aprovar').send({conferencia: await conferirDecisao(presidente, rota, 3, 'aprovar'), ...cmd(3),modalidade:'FISICA'}).expect(201);
       const aprovada = await ler();
       const matriz = {versao_id:inicial.id,revisao:aprovada.revisao};
       const worker = app.get(RascunhosService);
@@ -1314,7 +1372,7 @@ integration('Atuação institucional por modelo', () => {
     const registro = (await registrar(comprovado).expect(201)).body;
     const ato = await db.ato_orgao.findFirstOrThrow({ where: { igreja_id: igreja, operador_id: admin.id, tipo: 'ELEICAO_CARGO' } });
     expect(ato.autoridade).toBe((await db.orgao_interno.findUniqueOrThrow({ where: { id: orgao_id! } })).nome);
-    expect(ato.detalhes).toMatchObject({ ocupacao_id: registro.ocupacao_id, atribuicao_id: null, origem_autorizacao: 'PERFIL_ADMINISTRADOR', termino_previsto: candidato.termino_sugerido });
+    expect(ato.detalhes).toMatchObject({ ocupacao_id: registro.ocupacao_id, atribuicao_id: null, origem_autorizacao: 'ADMINISTRACAO', termino_previsto: candidato.termino_sugerido });
     expect(await db.referencia_ata_institucional.count({ where: { igreja_id: igreja, ato_orgao_id: ato.id, versao_id: ataCargo } })).toBe(2);
     await db.usuarios.update({ where: { id: admin.id }, data: { pessoa_id: null } });
     expect((await ficha()).body).toMatchObject({ pode_registrar_cargos: false, preparo_registro_cargos: 'VINCULAR_PESSOA' });

@@ -1,4 +1,5 @@
-import { NavegadorSecretaria } from './secretaria-navegador';
+import { dataCivilNoFuso } from '../src/orgaos/relogio-igreja';
+import { NavegadorSecretaria, origemFrontend } from './secretaria-navegador';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -12,7 +13,7 @@ import { seedSecretaria } from '../prisma/seed-secretaria';
 import { seedRegrasRelacaoEnum } from '../prisma/seed';
 
 const habilitado = process.env.E10_INTEGRATION === '1' ? describe : describe.skip;
-const origem = 'http://localhost:3001';
+const origem = origemFrontend;
 const base = 'http://127.0.0.1:3310';
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const evidencia = { autoridade: 'Conselho de homologação', evidencia: 'Registro sintético de homologação' };
@@ -253,8 +254,6 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
     await apiRequest('post', '/auth/set-password', '').send({ token: tokenSenha, nova_senha: senha }).expect(200);
     ({ id: usuarioGestor, cookie: cookieGestor } = await login(igreja, emailPastor));
     await apiRequest('get', '/oficiais').expect(403);
-    await patch(`/usuarios/${usuarioGestor}`, { perfil: 'COMUM' });
-    ({ cookie: cookieGestor } = await login(igreja, emailPastor));
 
     const membros = [randomUUID(), randomUUID()];
     await prisma.pessoas.createMany({
@@ -272,7 +271,6 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
     const sessoes = new Map<usuarios_perfil, string>([
       ['ADMINISTRADOR', cookieAdmin],
       ['AUDITOR', cookieAuditor],
-      ['COMUM', cookieGestor],
       ...cookiesOperacionais,
     ]);
     for (const [perfil, cookie] of sessoes) {
@@ -282,13 +280,13 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
       for (const rota of ['/pessoas', '/eventos-membresia', '/lancamentos'])
         await apiRequest('post', rota, cookie).send({}).expect(perfil === 'ADMINISTRADOR' ? 400 : 403);
     }
-    const oficial = (await post('/oficiais', { pessoa_id: pastor, tipo: 'PRESBITERO_DOCENTE' })).body.id;
+    const oficial = (await post('/oficiais', { pessoa_id: pastor, tipo: 'PRESBITERO_DOCENTE' }, cookieAdmin)).body.id;
     await post(`/oficiais/${oficial}/eventos`, {
       ...evidencia,
       tipo: 'ORDENACAO',
       data_efeito: '2019-01-12',
       ordem: 1,
-    });
+    }, cookieAdmin);
     await post(`/oficiais/${oficial}/vinculos-pastorais`, {
       modalidade: 'Pastor',
       concilio: evidencia.autoridade,
@@ -296,7 +294,7 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
       data_inicio: '2020-01-12',
       exercicio_institucional: true,
       evidencia: evidencia.evidencia,
-    });
+    }, cookieAdmin);
     const conselho = (
       await post(
         '/orgaos/gestao/oficiais',
@@ -340,7 +338,7 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
         motivacao_evento: 'PROFISSAO_DE_FE',
         referencia_documental: 'Ata nº 1/2020',
         data_evento: '2020-01-12',
-      });
+      }, cookieAdmin);
     const lider = await prisma.cargo_orgao.findFirstOrThrow({ where: { orgao_id: unidade, codigo: 'LIDER' } });
     const hoje = (await get('/orgaos/relogio')).body.data_operacional;
     for (const [indice, pessoa_id] of membros.entries())
@@ -360,6 +358,9 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
       [membros[1], null],
     ]);
 
+    // A etapa documental usa o operador administrativo designado após o cenário de atuação comum.
+    await patch(`/usuarios/${usuarioGestor}`, { perfil: 'ADMINISTRADOR' });
+    ({ cookie: cookieGestor } = await login(igreja, emailPastor));
     const s = '/secretaria';
     const contexto = (
       await post(
@@ -392,7 +393,6 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
     // O ensaio parte de uma posse histórica comprovada na fixture. O ato de eleição exige ata e outro operador.
     await prisma.ocupacao_cargo.create({ data: { igreja_id: igreja, orgao_id: conselho, cargo_id: cargoSecretario.id,
       pessoa_id: pastor, inicio: new Date('2020-01-12') } });
-    await prisma.usuarios.update({ where: { id: usuarioGestor }, data: { conta_atuacao: true } });
     await prisma.evento_autorizacao.create({ data: { igreja_id: igreja, operador_id: usuarioAdmin, pessoa_id: pastor,
       acao: 'PRESIDENCIA_CONFERIDA', recurso_id: presidencia, fundamento: evidencia.evidencia, dados: {} } });
     const modelos = await seedSecretaria(prisma, igreja, contexto, usuarioAdmin);
@@ -403,12 +403,20 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
     const local = await prisma.local_reuniao.create({
       data: { igreja_id: igreja, descritivo: 'Templo de homologação' },
     });
+    const modeloReuniao = await prisma.modelo_reuniao.findFirstOrThrow({
+      where: { igreja_id: igreja, contexto_id: contexto, finalidade: 'Administração civil (ordinária)' },
+    });
+    const inicioSessao = new Date(Date.now() - 120_000);
+    const fimSessao = new Date(Date.now() - 60_000);
+    const dataSessao = dataCivilNoFuso(inicioSessao, 'UTC');
+    const horarioSessao = inicioSessao.toISOString().slice(11, 16);
     const agendamento = {
+      modelo_reuniao_id: modeloReuniao.id, formato: 'Presencial', carater: 'Regular', convocacao: 'Primeira',
       restrito: true,
       modalidade: 'REGULAR',
       situacao: 'AGENDADA',
-      data: hoje,
-      horario_previsto: '10:00',
+      data: dataSessao,
+      horario_previsto: horarioSessao,
       itens_pauta: [{ descricao: 'Admissão de membros', proponente_id: null }],
     };
     const reuniao = (
@@ -483,14 +491,19 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
             motivador_id: vinculos.antecedente ?? null,
             assunto,
             data_documento: hoje,
-            conteudo: { teor, campos: {}, anexos: [], arrolados, ...(ata && { redator_ata: { pessoa_id: pastor } }) },
+            conteudo: { teor, campos: {}, anexos: [], arrolados, ...(ata && { redator_ata: { pessoa_id: pastor }, efetivos: {
+                inicio: inicioSessao.toISOString(), fim: fimSessao.toISOString(),
+                local: 'Templo de homologação', presentes: 1, habilitados_presentes: 1, universo: 1,
+              } }) },
             ...(ata ? { resolucoes } : {}),
           },
         })
       ).body.id;
       const url = s + '/documentos/' + id;
       await post(url + '/encaminhar', comando(1));
-      if (ata) await post(url + '/deliberar', { ...comando(2), reuniao_id: reuniao, resultado: 'APROVADA', data: hoje });
+      const conferir = async (revisao: number, acao: 'aprovar' | 'deliberar') =>
+        (await post(url + '/conferencia', { revisao, acao })).body.conferencia;
+      if (ata) await post(url + '/deliberar', { ...comando(2), conferencia: await conferir(2, 'deliberar'), reuniao_id: reuniao, resultado: 'APROVADA', data: dataSessao });
       const revisao = ata ? 3 : 2;
       let paginas: number | undefined;
       if (emLivro) {
@@ -501,7 +514,7 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
           return job.paginas_medidas ?? undefined;
         });
       }
-      await post(url + '/aprovar', { ...comando(revisao), modalidade: tipo });
+      await post(url + '/aprovar', { ...comando(revisao), conferencia: await conferir(revisao, 'aprovar'), modalidade: tipo });
       const detalhe = (await get(url)).body;
       const versao = detalhe.versoes[0];
       const assinatura = url + '/assinaturas';
@@ -640,8 +653,8 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
         dados: {
           ...agendamento,
           situacao: 'ENCERRADA',
-          inicio: hoje + 'T10:00:00-03:00',
-          fim: hoje + 'T11:00:00-03:00',
+          inicio: inicioSessao.toISOString(),
+          fim: fimSessao.toISOString(),
           itens_pauta: [{ id: item.id, descricao: item.descricao, proponente_id: null }],
           competencia: 'Conselho',
           universo_informado: 1,
@@ -850,7 +863,7 @@ habilitado('E10: homologação integrada com API, SMTP e worker reais', () => {
       const navegador = await NavegadorSecretaria.abrir();
       try {
         const registro = JSON.parse(manifesto.text).registros.find((r: { arquivo_id: string }) => r.arquivo_id === registrosAta[0].arquivo_id);
-        await navegador.conferirAcervo(contexto, cookieGestor, finalAta, registro.sha256, Buffer.from(manifesto.text), compilacao);
+        await navegador.conferirAcervo(contexto, cookieGestor, finalAta, registro.sha256, Buffer.from(manifesto.text), compilacao, join(raiz, 'acervo-390.png'));
       } finally {
         await navegador.fechar();
       }

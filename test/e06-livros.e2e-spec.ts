@@ -71,7 +71,9 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       data_documento: data,
       conteudo: {
         teor,
-        ...(modelo === ata && { redator_ata: { pessoa_id: pessoa } }),
+        ...(modelo === ata && { redator_ata: { pessoa_id: pessoa }, efetivos: {
+          inicio: data + 'T19:00:00Z', fim: data + 'T21:00:00Z', local: 'Templo', presentes: 1, universo: 1, habilitados_presentes: 1,
+        } }),
         campos: { NUMERO_LIVRO: '999' },
         anexos: [],
         arrolados: [
@@ -103,7 +105,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
-    for (const id of [igreja, outraIgreja]) await prisma.igreja.create({ data: { id, nome: 'Igreja sintética E06' } });
+    for (const id of [igreja, outraIgreja]) await prisma.igreja.create({ data: { id, nome: 'Igreja sintética E06', mfa_obrigatorio: false } });
     await prisma.pessoas.create({
       data: {
         id: pessoa,
@@ -114,8 +116,8 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       },
     });
     for (const [key, perfil] of [
-      ['secretario', 'COMUM'],
-      ['gestor', 'COMUM'],
+      ['secretario', 'ADMINISTRADOR'],
+      ['gestor', 'ADMINISTRADOR'],
       ['admin', 'ADMINISTRADOR'],
       ['outra', 'ADMINISTRADOR'],
     ] as const) {
@@ -172,6 +174,11 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       })
       .expect(201);
     const criar = [await habilitarAutorDeTeste(prisma, igreja, atores.secretario), await habilitarAutorDeTeste(prisma, igreja, atores.gestor)];
+    const secretaria = await prisma.usuarios.findUniqueOrThrow({ where: { id: atores.secretario } });
+    await prisma.competencia_secretaria.createMany({ data: [contexto, outroTitular].map(contexto_id => ({
+      igreja_id: igreja, contexto_id, usuario_id: secretaria.id, pessoa_id: secretaria.pessoa_id!, registrado_por_id: atores.admin,
+      inicio: new Date('2020-01-01'), pode_deliberar: true, pode_aprovar: false, pode_consultar_restritos: false, autoridade: 'Conselho', evidencia: 'Competência para o ensaio do livro',
+    })) });
     camposNumero = await prisma.campo_secretaria.findMany({where:{igreja_id:igreja,origem:{in:['numero_documento','numero_documento_por_extenso']}},select:{id:true,origem:true}});
     const modelo = async (tipo: 'ATA' | 'OUTRO', finalidade: string, registro_em_livro: string) =>
       (
@@ -203,29 +210,15 @@ integration('E06: livros e paginação no PostgreSQL', () => {
     encerramento = await modelo('OUTRO', 'TERMO_ENCERRAMENTO', 'NAO_PERMITE');
     ata = await modelo('ATA', 'ATA_AGO', 'OBRIGATORIO');
     exame = await modelo('OUTRO', 'TERMO_EXAME', 'OPCIONAL');
-    reuniao = (
-      await post('reunioes')
-        .send({
-          contexto_id: contexto,
-          idempotencia: randomUUID(),
-          dados: {
-            restrito: false,
-            modalidade: 'AGO',
-            data,
-            local: 'Templo',
-            inicio: data + 'T19:00:00Z', fim: data + 'T21:00:00Z',
-            pauta: 'Pauta sintética',
-            competencia: 'Assembleia',
-            universo_informado: 1,
-            quorum_minimo: 1,
-            quorum_conferido: true,
-            fundamento_quorum: 'Conferido',
-            resultado: 'Apreciada',
-            participantes: [{ pessoa_id: pessoa, presente: true, papeis: ['PRESIDENTE', 'SECRETARIO'] }],
-          },
-        })
-        .expect(201)
-    ).body.id;
+    // Reunião legada encerrada, compatível com as atas sem instalação formal deste livro.
+    const dados = {
+      restrito: false, modalidade: 'AGO', data, local: 'Templo', inicio: data + 'T19:00:00Z', fim: data + 'T21:00:00Z',
+      pauta: 'Pauta sintética', competencia: 'Assembleia', universo_informado: 1, quorum_minimo: 1, quorum_conferido: true,
+      fundamento_quorum: 'Conferido', resultado: 'Apreciada', participantes: [{ pessoa_id: pessoa, presente: true, papeis: ['PRESIDENTE', 'SECRETARIO'] }],
+    };
+    reuniao = (await prisma.reuniao.create({ data: { igreja_id: igreja, contexto_id: contexto, modalidade: dados.modalidade, data: new Date(data), dados } })).id;
+    await prisma.participante_reuniao.create({ data: { igreja_id: igreja, contexto_id: contexto, reuniao_id: reuniao,
+      ...dados.participantes[0], retrato: { nome: 'Responsável E06' } } });
   });
   afterAll(async () => {
     for (const [key, value] of Object.entries(ambiente)) {
@@ -239,13 +232,15 @@ integration('E06: livros e paginação no PostgreSQL', () => {
   const detalheDoc = async (id: string) => (await get('documentos/' + id).expect(200)).body;
   const acao = (acao: string, revisao: number) =>
     post(`livros/${livro}/acoes/${acao}`, 'gestor').send({ ...cmd(revisao), motivo: 'Fundamento registrado em ata' });
+  const conferir = async (id: string, revisao: number, acao: 'deliberar' | 'aprovar') =>
+    (await post(`documentos/${id}/conferencia`, 'gestor').send({ revisao, acao }).expect(201)).body.conferencia;
   async function preparar(entrada: ReturnType<typeof entradaDoc>) {
     const id = (await post('documentos').send(entrada).expect(201)).body.id as string;
     await post(`documentos/${id}/encaminhar`).send(cmd(1)).expect(201);
     const deliberar = !!entrada.versao.reuniao_id;
     if (deliberar)
       await post(`documentos/${id}/deliberar`, 'gestor')
-        .send({ ...cmd(2), reuniao_id: reuniao, resultado: 'APROVADA', data })
+        .send({ ...cmd(2), conferencia: await conferir(id, 2, 'deliberar'), reuniao_id: reuniao, resultado: 'APROVADA', data })
         .expect(201);
     return { id, revisao: deliberar ? 3 : 2 };
   }
@@ -259,8 +254,10 @@ integration('E06: livros e paginação no PostgreSQL', () => {
   }
   const medir = async (d: { id: string; revisao: number }) =>
     processar((await post(`documentos/${d.id}/medicao-livro`).send({ revisao: d.revisao }).expect(201)).body.id);
-  const aprovar = (d: { id: string; revisao: number }) =>
-    post(`documentos/${d.id}/aprovar`, 'gestor').send({ ...cmd(d.revisao), modalidade: 'FISICA' });
+  const aprovar = async (d: { id: string; revisao: number }, status = 201) => {
+    const conferencia = status === 201 ? await conferir(d.id, d.revisao, 'aprovar') : undefined;
+    return post(`documentos/${d.id}/aprovar`, 'gestor').send({ ...cmd(d.revisao), conferencia, modalidade: 'FISICA' }).expect(status);
+  };
   async function matriz(id: string) {
     const jobs = (await get(`documentos/${id}/artefatos`).expect(200)).body;
     return processar(jobs.find((item) => item.finalidade === 'MATRIZ_APROVADA').id);
@@ -333,9 +330,9 @@ integration('E06: livros e paginação no PostgreSQL', () => {
   it('controla espaço, concorrência, suspensão, encerramento, manifesto e originais', async () => {
     const termo = await preparar(entradaDoc(abertura, livro));
     await post('documentos').send(entradaDoc(abertura, livro)).expect(409);
-    await aprovar(termo).expect(400);
+    await aprovar(termo, 400);
     expect(await medir(termo)).toMatchObject({ paginas_medidas: 1, arquivo_id: null });
-    await aprovar(termo).expect(201);
+    await aprovar(termo);
     expect(await detalheLivro()).toMatchObject({
       estado: 'EM_PREPARACAO',
       registros: [{ natureza: 'ABERTURA', estado: 'RESERVADO', posicao_inicio: 1, numero_visivel_inicio: null }],
@@ -353,7 +350,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
     const segundoLivro = (await post('livros').send(entradaLivro(2)).expect(201)).body.id;
     const segundoTermo = await preparar(entradaDoc(abertura, segundoLivro));
     await medir(segundoTermo);
-    await aprovar(segundoTermo).expect(201);
+    await aprovar(segundoTermo);
     await matriz(segundoTermo.id);
     await expedirFisicamente(segundoTermo.id);
 
@@ -391,7 +388,16 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       b = await preparar(entradaDoc(ata, livro));
     expect((await medir(a)).paginas_medidas).toBe(1);
     await medir(b);
-    await Promise.all([aprovar(a).expect(201), aprovar(b).expect(201)]);
+    const [previaA, previaB] = await Promise.all([conferir(a.id, a.revisao, 'aprovar'), conferir(b.id, b.revisao, 'aprovar')]);
+    const tentativas = await Promise.all([a, b].map((d, i) => post(`documentos/${d.id}/aprovar`, 'gestor')
+      .send({ ...cmd(d.revisao), conferencia: [previaA, previaB][i], modalidade: 'FISICA' })));
+    expect(tentativas.map(r => r.status).sort()).toEqual([201, 409]);
+    const indice = tentativas.findIndex(r => r.status === 409);
+    expect(tentativas[indice].body.message).toContain('paginação do livro');
+    const pendente = [a, b][indice];
+    expect((await detalheDoc(pendente.id)).estado).toBe('EM_EDICAO');
+    expect(await prisma.registro_livro.count({ where: { livro_id: livro } })).toBe(2);
+    await aprovar(pendente);
     const detalhe = await detalheLivro();
     expect(detalhe.registros.map((r) => [r.ordem, r.posicao_inicio, r.numero_visivel_inicio])).toEqual([
       [1, 1, null],
@@ -402,7 +408,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       entradaDoc(ata, livro, Array(200).fill('Pauta, relato e deliberações de uma ata extensa.').join('\n')),
     );
     expect((await medir(longa)).paginas_medidas).toBeGreaterThan(1);
-    await aprovar(longa).expect(400);
+    await aprovar(longa, 400);
     expect((await detalheDoc(longa.id)).estado).toBe('EM_EDICAO');
     expect(await prisma.registro_livro.count({ where: { livro_id: livro } })).toBe(3);
     const registro = detalhe.registros.find((r) => r.versao.documento_id === a.id);
@@ -424,7 +430,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
 
     const docExame = await preparar(entradaDoc(exame, livro));
     await medir(docExame);
-    await aprovar(docExame).expect(201);
+    await aprovar(docExame);
     await expedirFisicamente(docExame.id);
     expect((await detalheLivro()).registros.at(-1)).toMatchObject({ natureza: 'EXAME', posicao_inicio: 4 });
     expect((await detalheLivro()).atas_pendentes).toContainEqual(expect.objectContaining({documento_id:longa.id}));
@@ -445,7 +451,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       SALDO_FACES: '1',
     });
     await medir(termoFinal);
-    await aprovar(termoFinal).expect(201);
+    await aprovar(termoFinal);
     expect((await detalheLivro()).estado).toBe('EM_ENCERRAMENTO');
     await get(`livros/${livro}/arquivos/compilacao`).expect(404);
     await expedirFisicamente(termoFinal.id);
@@ -473,7 +479,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
       prisma.livro_atas.update({ where: { id: livro }, data: { estado: 'ABERTO', encerrado_em: null } }),
     ).rejects.toThrow();
     const complemento = await preparar(entradaDoc(exame, null));
-    await aprovar(complemento).expect(201);
+    await aprovar(complemento);
     const versao = (await detalheDoc(complemento.id)).versoes[0].id;
     const candidatos = (await get(`livros/${livro}/complementos/candidatos`, 'gestor').expect(200)).body;
     expect(candidatos.map((v) => v.id)).toEqual([versao]);

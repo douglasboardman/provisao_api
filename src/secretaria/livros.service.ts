@@ -688,9 +688,13 @@ export class LivrosService {
     await tx.livro_atas.update({ where: { id: vinculo.livro.id }, data: { revisao: { increment: 1 } } });
   }
 
+  async preverReserva(tx: Tx, { livro, natureza }: LivroVinculado, paginas: number) {
+    return reservarPosicao(livro, await this.registros(tx, livro.id), natureza, paginas);
+  }
+
   async reservar(tx: Tx, vinculo: LivroVinculado, v: Versao, paginas: number) {
     const { livro, natureza } = vinculo;
-    const posicao = reservarPosicao(livro, await this.registros(tx, livro.id), natureza, paginas);
+    const posicao = await this.preverReserva(tx, vinculo, paginas);
     return tx.registro_livro.create({
       data: {
         ...posicao,

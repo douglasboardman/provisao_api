@@ -3,7 +3,7 @@ import { exigirServicoNaTransacao } from '../autorizacao/escrita-servico';
 import { estadoDaLiberacao } from '../autorizacao/liberacao-servico';
 import { camposConta, decidirServico } from '../autorizacao/politica';
 import { orgaosJuvenisRestritos } from '../orgaos/acesso-sociedades';
-import { selecionarDocumentos } from './selecao-documental';
+import { contextoDocumental, dataReuniaoAta, numeroFormatado, selecionarDocumentos } from './selecao-documental';
 import {
   BadRequestException,
   ConflictException,
@@ -201,13 +201,13 @@ export class ReferenciasAtaService {
         CASE WHEN d.id IS NOT NULL THEN jsonb_build_object(
           'documento_id', d.id, 'contexto_id', d.contexto_id, 'versao_id', v.id, 'numero', d.numero, 'ano', d.ano, 'sigla', d.sigla,
           'data', v.data_documento, 'versao', v.numero, 'estado', d.estado,
-          'contexto', coalesce(v.fonte_congelada #>> '{contexto,nome}', c.nome),
-          'numero_formatado', coalesce(v.numero_original, v.fonte_congelada->>'numero', d.identificacao_livro)) END AS ata
+          'contexto', ${contextoDocumental}, 'data_reuniao', ${dataReuniaoAta},
+          'numero_formatado', ${numeroFormatado}) END AS ata
       FROM e09_referencia r
       JOIN usuarios u ON u.id = r.registrado_por_id AND u.igreja_id = r.igreja_id
       LEFT JOIN documento_versao v ON v.id = r.versao_id AND v.igreja_id = r.igreja_id
       LEFT JOIN documento d ON d.id = r.ata_documento_id AND d.igreja_id = r.igreja_id
-      LEFT JOIN contexto_secretaria c ON c.id = d.contexto_id
+      LEFT JOIN contexto_secretaria c ON c.id = d.contexto_id AND c.igreja_id = d.igreja_id
       LEFT JOIN expedicao_documento e ON e.versao_id = v.id
       WHERE r.igreja_id = ${acesso.igreja} AND r.grupo = ${chave.grupo}
         AND r.alvo_id = ${chave.alvo_id} AND r.etapa = ${chave.etapa}

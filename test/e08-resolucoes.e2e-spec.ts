@@ -74,6 +74,9 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     data_documento: data,
     conteudo: {
       teor: 'Registro da reunião.',
+      redator_ata: { pessoa_id: lider },
+      efetivos: { inicio: data + 'T10:00:00-03:00', fim: data + 'T11:00:00-03:00',
+        local: 'Templo', presentes: 3, habilitados_presentes: 3, universo: 3 },
       campos: {},
       anexos: [],
       arrolados: [lider, coautora, observador].map((id, i) => ({
@@ -98,16 +101,18 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     });
   async function aprovar(id: string, revisao = 1) {
     await http('post', `documentos/${id}/encaminhar`).send(comando(revisao)).expect(201);
+    const conferir = async (revisao: number, acao: 'aprovar' | 'deliberar') =>
+      (await http('post', `documentos/${id}/conferencia`).send({ revisao, acao }).expect(201)).body.conferencia;
     await http('post', `documentos/${id}/deliberar`)
       .send({
-        ...comando(revisao + 1),
+        ...comando(revisao + 1), conferencia: await conferir(revisao + 1, 'deliberar'),
         data,
         reuniao_id: reuniao,
         resultado: 'APROVADA',
       })
       .expect(201);
     await http('post', `documentos/${id}/aprovar`)
-      .send({ ...comando(revisao + 2), modalidade: 'FISICA' })
+      .send({  ...comando(revisao + 2), conferencia: await conferir(revisao + 2, 'aprovar'), modalidade: 'FISICA' })
       .expect(201);
     return (await http('get', `documentos/${id}`).expect(200)).body;
   }
@@ -186,8 +191,8 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     await prisma.vinculo_pastoral.create({ data: { igreja_id: igreja, oficial_id: oficial.id, data_inicio: inicio, exercicio_institucional: true,
       modalidade: 'Pastor', concilio: 'Presbitério', ato: 'Posse', evidencia: 'Registro de posse' } });
     for (const [chave, perfil, igreja_id, pessoa_id] of [
-      ['gestor', 'COMUM', igreja, lider],
-      ['conselheiro', 'COMUM', igreja, conselheiro],
+      ['gestor', 'ADMINISTRADOR', igreja, lider],
+      ['conselheiro', 'ADMINISTRADOR', igreja, conselheiro],
       ['auditor', 'AUDITOR', igreja, null],
       ['outra', 'AUDITOR', outraIgreja, null],
     ] as const) {
@@ -247,33 +252,24 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
       if (politica === 'OBRIGATORIO') modelo = m.body.versao_id;
       else vedado = m.body.versao_id;
     }
-    reuniao = (
-      await http('post', 'reunioes')
-        .send({
-          contexto_id: contexto,
-          idempotencia: randomUUID(),
-          dados: {
-            restrito: false,
-            modalidade: 'AGO',
-            data,
-            local: 'Templo',
-            itens_pauta: [{ descricao: 'Primeiro assunto', proponente_id: null }, { descricao: 'Segundo assunto', proponente_id: null }],
-            competencia: 'Assembleia',
-            universo_informado: 3,
-            quorum_minimo: 2,
-            quorum_conferido: true,
-            fundamento_quorum: 'Presença conferida',
-            resultado: '',
-            participantes: [lider, coautora, observador].map((pessoa_id, i) => ({
-              pessoa_id,
-              presente: true,
-              pode_propor: i < 2,
-              papeis: i === 0 ? ['PRESIDENTE', 'SECRETARIO'] : ['PARTICIPANTE'],
-            })),
-          },
-        })
-        .expect(201)
-    ).body.id;
+    // Registra a reunião legada à qual as atas de ensaio fazem referência.
+    const escopo = { igreja_id: igreja, contexto_id: contexto };
+    const dados = {
+      restrito: false, modalidade: 'AGO', data, local: 'Templo', pauta: 'Primeiro assunto\nSegundo assunto', competencia: 'Assembleia',
+      universo_informado: 3, quorum_minimo: 2, quorum_conferido: true, fundamento_quorum: 'Presença conferida', resultado: '',
+      participantes: [lider, coautora, observador].map((pessoa_id, i) => ({
+        pessoa_id, presente: true, pode_propor: i < 2, papeis: i === 0 ? ['PRESIDENTE', 'SECRETARIO'] : ['PARTICIPANTE'],
+      })),
+    };
+    reuniao = (await prisma.reuniao.create({ data: { ...escopo, data: new Date(data), modalidade: 'AGO', dados } })).id;
+    await prisma.item_pauta_reuniao.createMany({ data: ['Primeiro assunto', 'Segundo assunto'].map((descricao, ordem) =>
+      ({ ...escopo, reuniao_id: reuniao, descricao, ordem: ordem + 1 })) });
+    for (const p of dados.participantes) {
+      const pessoa = await prisma.pessoas.findUniqueOrThrow({ where: { id: p.pessoa_id } });
+      await prisma.participante_reuniao.create({ data: { ...escopo, reuniao_id: reuniao, pessoa_id: p.pessoa_id,
+        papeis: p.papeis, presente: true, retrato: { nome: pessoa.nome_completo } } });
+    }
+
   });
 
   afterAll(async () => {

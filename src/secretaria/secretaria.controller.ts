@@ -1,7 +1,7 @@
 import { ContaComum as ContaContextual } from '../autorizacao/politica';
 import { ContaComum } from '../autorizacao/politica';
 import { tipoImagemDocumental } from './imagens-documentais';
-import { Body, Controller, Get, Header, HttpCode, UploadedFile, UseInterceptors, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Request, Res, UseGuards, DefaultValuePipe, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, UploadedFile, UseInterceptors, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Request, Res, UseGuards, DefaultValuePipe, BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 import { usuarios_perfil as Perfil } from '@prisma/client';
 import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -188,9 +188,19 @@ export class SecretariaController {
   @OperacaoContextual()
   @Patch('documentos/:id') editar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.editar(req.user, id, b); }
   @OperacaoContextual()
+  @Post('contextos/:id/previa-fontes') previaPreparacao(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.previaPreparacao(req.user, id, b); }
+  @OperacaoContextual()
+  @Post('documentos/:id/conferencia')
+  @Header('Cache-Control', 'private, no-store')
+  conferencia(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.conferencia(req.user, id, b); }
+
+  @OperacaoContextual()
   @Post('documentos/:id/previa-fontes') previaFontes(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.previaFontes(req.user, id, b); }
   @OperacaoContextual()
-  @Post('documentos/:id/rascunhos') solicitarRascunho(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.rascunhos.solicitar(req.user, id, validar(z.object({ revisao: z.number().int().positive() }).strict(), b).revisao); }
+  @Post('documentos/:id/rascunhos') solicitarRascunho(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) {
+    const pedido = validar(z.strictObject({ revisao: z.number().int().positive(), impressao_esperada: z.string().regex(/^[0-9a-f]{64}$/).optional() }), b);
+    return this.documentos.solicitarRascunho(req.user, id, pedido.revisao, pedido.impressao_esperada);
+  }
   @Post('documentos/:id/medicao-livro')
   medir(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) {
     return this.documentos.medir(req.user, id, b);
@@ -199,19 +209,20 @@ export class SecretariaController {
   @ConsultaContextualAtas()
   @Get('documentos/:id/artefatos')
   listarArtefatos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) {
-    return this.rascunhos.listar(req.user, id);
+    return this.rascunhos.listar(req.user, id, this.documentos.resolverRascunho(req.user));
   }
+  @OperacaoContextual()
   @Post('documentos/:id/versoes/:versao/matriz')
   solicitarMatriz(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string) {
     return this.rascunhos.solicitarMatriz(req.user, id, versao);
   }
   @Header('Cache-Control', 'private, no-store')
   @ConsultaContextualAtas()
-  @Get('documentos/:id/rascunhos/:trabalho') consultarRascunho(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('trabalho', ParseUUIDPipe) trabalho: string) { return this.rascunhos.consultar(req.user, id, trabalho); }
+  @Get('documentos/:id/rascunhos/:trabalho') consultarRascunho(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('trabalho', ParseUUIDPipe) trabalho: string) { return this.rascunhos.consultar(req.user, id, trabalho, this.documentos.resolverRascunho(req.user)); }
   @ConsultaContextualAtas()
   @Get(['documentos/:id/artefatos/:trabalho/arquivo', 'documentos/:id/rascunhos/:trabalho/arquivo'])
   async baixarArtefato(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('trabalho', ParseUUIDPipe) trabalho: string, @Res() res: Response) {
-    const { bytes, nome } = await this.rascunhos.baixar(req.user, id, trabalho);
+    const { bytes, nome } = await this.rascunhos.baixar(req.user, id, trabalho, this.documentos.resolverRascunho(req.user));
     res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${nome}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     res.send(bytes);
   }
@@ -233,12 +244,19 @@ export class SecretariaController {
   async anexo(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string, @Param('arquivo', ParseUUIDPipe) arquivo: string, @Res() res: Response, @Query('visualizacao') visualizacao?: string) {
     // A autorização é a do documento, nunca a de um UUID de arquivo isolado.
     const d = await this.documentos.detalhe(req.user, id);
-    const anexo = d.versoes.find(v => v.id === versao)?.anexos.find(f => f.arquivo_id === arquivo);
+    const escolhida = d.versoes.find(v => v.id === versao);
+    const anexo = escolhida?.anexos.find(f => f.arquivo_id === arquivo);
+    const original = visualizacao === 'original';
+    if (original) {
+      const fonte = escolhida?.fonte_congelada as { legado?: { arquivo_id: string; sha256: string } } | null;
+      if (fonte?.legado?.arquivo_id !== arquivo || !anexo) throw new NotFoundException('PDF original indisponível para esta versão.');
+      if (anexo.arquivo.sha256 !== fonte.legado.sha256) throw new ConflictException('Integridade do PDF original inválida.');
+    }
     if (!anexo) throw new BadRequestException('Anexo não pertence à versão.');
     await this.documentos.conferirAcessoAnexo(req.user, arquivo);
     const data = await this.storage.readAuthorized(req.user, { id: arquivo, igreja_id: d.igreja_id, ...anexo.arquivo }, 'anexo_documento_consulta');
-    const inline = visualizacao === 'imagem';
-    res.set({ 'Content-Type': inline ? tipoImagemDocumental(data).mime : 'application/octet-stream', 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(anexo.nome)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+    const inline = original || visualizacao === 'imagem';
+    res.set({ 'Content-Type': original ? 'application/pdf' : inline ? tipoImagemDocumental(data).mime : 'application/octet-stream', 'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(anexo.nome)}`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
     res.send(data);
   }
   private pagina(p: number) { if (p < 0 || p > 100000) throw new BadRequestException('Página inválida.'); }

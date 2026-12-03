@@ -117,7 +117,7 @@ export type ComposicaoPagina = z.infer<typeof leituraComposicaoSchema>;
 
 const origem = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('manual') }),
-  z.strictObject({ tipo: z.literal('sistema'), chave: z.string().min(1).max(80), cadastro: z.string().max(32).optional(), registro_id: z.uuid().optional(), atualizado_em: z.iso.datetime().optional(), revisao: z.number().int().positive().optional() }),
+  z.strictObject({ tipo: z.literal('sistema'), origem_data: z.enum(['prevista', 'efetiva']).optional(), origem_local: z.enum(['cadastro_previsto','texto_previsto','registro_efetivo','texto_efetivo','registro_historico']).optional(), chave: z.string().min(1).max(80), cadastro: z.string().max(32).optional(), registro_id: z.uuid().optional(), atualizado_em: z.iso.datetime().optional(), revisao: z.number().int().positive().optional() }),
   z.strictObject({ tipo: z.literal('documento_anterior'), versao_id: z.uuid(), campo_id: campoId }),
 ]);
 function valorTipado<T extends string, S extends z.ZodType>(tipo: T, item: S) {
