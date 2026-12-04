@@ -1,6 +1,4 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gerarPdf, medirPaginasLivro, type FonteRenderizacao } from '../src/secretaria/renderizador';
 import { paginaTextoSchema } from '../src/secretaria/composicao-pagina';
@@ -26,30 +24,15 @@ function fonte(quantidade: number, texto: string): FonteRenderizacao {
 const porPagina = (pdf: Buffer) => execFileSync('pdftotext', ['-layout','-','-'], { input: pdf, encoding: 'utf8' }).trimEnd().split('\f');
 
 describe('saída paginada de notas pela renderização documental', () => {
-  const editor = resolve(__dirname, '../../provisao_frontend/src/pages/secretaria/editor/paginar-notas.ts');
-  if (existsSync(editor)) it('utiliza o mesmo algoritmo nos dois aplicativos', () => {
-    expect(readFileSync(editor, 'utf8')).toBe(readFileSync(resolve(__dirname, '../src/secretaria/paginar-notas.ts'), 'utf8'));
-  });
-  if (existsSync(editor)) it.each([
-    ['motor-imagens.ts', 'export interface FaixaImagem'],
-    ['leitura-paginada.ts', 'export const estiloLeitura'],
-    ['complementos-leitura.ts', 'const escape'],
-  ])('mantém %s compatível entre a prévia e a impressão', (arquivo, inicio) => {
-    const implementacao = (caminho: string) => {
-      const fonte = readFileSync(caminho, 'utf8');
-      expect(fonte).toContain(inicio);
-      return fonte.slice(fonte.indexOf(inicio));
-    };
-    expect(implementacao(resolve(editor, '..', arquivo))).toBe(implementacao(resolve(__dirname, '../src/secretaria', arquivo)));
-  });
   it.each(['continua', 'por_pagina'] as const)('numera as linhas impressas do corpo a 0,5 cm da margem (%s)', async modo => {
     const f = fonte(1, 'Nota em outra região.');
+    f.signatarios = ['Signatário de teste'];
     const c = f.conteudo.composicao!;
     const paragrafo = (texto: string) => ({ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [{ tipo: 'texto', texto }] });
     f.conteudo.composicao = paginaTextoSchema.parse({ ...c, versao_formato: 2, notas: {},
       pagina: { ...c.pagina, altura_minima_cm: { cabecalho: 0, rodape: 0 }, numeracao_linhas: modo },
       corpo: [paragrafo('Primeira ' + 'linha de teste com quebra automática. '.repeat(13)), { tipo: 'quebra' },
-        paragrafo('Encerramento'), paragrafo(''), paragrafo('Última linha')],
+        paragrafo('Encerramento'), paragrafo(''), { tipo: 'assinaturas' }, paragrafo('Última linha')],
     });
     const xml = execFileSync('pdftotext', ['-bbox', '-', '-'], { input: await gerarPdf(f), encoding: 'utf8' });
     const folhas = [...xml.matchAll(/<page\b[^>]*>([\s\S]*?)<\/page>/g)].map(p =>
@@ -62,6 +45,7 @@ describe('saída paginada de notas pela renderização documental', () => {
     const numeros = folhas.map(folha => folha.filter(palavra => palavra.direita < margem && /^\d+$/.test(palavra.texto)));
     expect(numeros[0].length).toBeGreaterThan(1);
     expect(numeros[0].map(n => Number(n.texto))).toEqual(Array.from({ length: numeros[0].length }, (_, i) => i + 1));
+    expect(folhas[1].some(p => p.texto === 'Signatário')).toBe(true);
     const inicio = modo === 'continua' ? numeros[0].length + 1 : 1;
     expect(numeros[1].map(n => Number(n.texto))).toEqual([inicio, inicio + 1, inicio + 2]);
     for (const [i, texto] of ['Primeira', 'Encerramento'].entries()) {

@@ -1,5 +1,5 @@
 import type { criarMotorImagens, FaixaImagem } from './motor-imagens'
-import type { paginarNotas, FolhaNotas } from './paginar-notas'
+import type { paginarNotas, FolhaNotas, NotasPaginacao } from './paginar-notas'
 import type { ComposicaoPagina as PaginaTexto } from './composicao-pagina'
 type Regiao = 'cabecalho' | 'corpo' | 'rodape'
 import type { ImagemPaginaV2 } from './composicao-pagina'
@@ -49,10 +49,11 @@ export const estiloLeitura = `
 
 export interface EntradaLeitura {
   pagina: PaginaTexto['pagina']
-  notas: PaginaTexto['notas']
+  notas: NotasPaginacao
   imagens: ImagemPaginaV2[]
   arquivos: Record<string, string>
   estiloNota: string
+  linhaNotas?: string
 }
 
 // Os parâmetros DOM e as duas funções são fornecidos pelo navegador ou pelo worker.
@@ -124,7 +125,7 @@ export async function montarLeitura(
   const visor = corpo.querySelector<HTMLElement>('.pagina-visor')!
   const fluxo = visor.firstElementChild as HTMLElement
   fluxo.querySelectorAll<HTMLElement>('[data-nota]').forEach((el, n) => {
-    el.textContent = String(n + 1)
+    el.textContent = String(notas[el.dataset.nota!]?.numero ?? n + 1)
   })
   const medidor = elemento('p', 'medidor-notas', corpo)
   medidor.style.cssText = estiloNota
@@ -160,9 +161,10 @@ export async function montarLeitura(
   let paginas: FolhaNotas[] = []
   function notasDaPagina(f: FolhaNotas) {
     rodapeNotas.replaceChildren(
-      ...f.notas.map((n) => {
+      ...f.notas.map((n, i) => {
         const p = document.createElement('p')
         p.style.cssText = estiloNota
+        if (!i && entrada.linhaNotas) p.style.borderImage = entrada.linhaNotas
         p.textContent = n.legenda + n.texto
         return p
       }),

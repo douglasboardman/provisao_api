@@ -1,3 +1,4 @@
+import { comporMesaAta } from './mesa-da-ata';
 import { cabeNaFaixa, configuracaoOrgao, regrasSociedade } from '../orgaos/sociedades-regras';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
 import { mesaVigente } from './mesa-assembleia';
@@ -15,6 +16,10 @@ type Regra = ConfiguracaoModelo['atuacao'];
 export type AcaoModelo = 'criar' | 'preparar' | 'editar';
 const mesa = [{ id: 'PRESIDENTE_MESA', nome: 'Presidente da assembleia' }, { id: 'SECRETARIO_MESA', nome: 'Secretário de atas da assembleia' }];
 
+function substituiTitular(regra: NonNullable<Regra>['substituicao_assinatura'], cargos: Set<string> | undefined, titularPresente: boolean) {
+  return !!regra && !titularPresente && cargos?.has(regra.substituto) === true;
+}
+
 export async function opcoesAtuacao(tx: Tx, c: Contexto) {
   if (c.orgao && !c.orgao.ativo) return [];
   const assembleia = c.tipo === 'ASSEMBLEIA_GERAL';
@@ -31,8 +36,10 @@ export async function opcoesAtuacao(tx: Tx, c: Contexto) {
 
 export function validarAtuacao(regra: Regra, opcoes: { id: string; codigo: string }[], publicar: boolean) {
   if (publicar && !regra?.criar.length) throw new BadRequestException('Selecione quem pode criar este documento antes de publicar o modelo.');
-  if (regra && [...regra.criar, ...regra.preparar, ...regra.assinar].some(id => !opcoes.some(p => p.id === id)))
+  if (regra && [...regra.criar, ...regra.preparar, ...regra.assinar, ...(regra.assinar_opcional ?? [])].some(id => !opcoes.some(p => p.id === id)))
     throw new BadRequestException('Selecione apenas cargos ativos disponíveis neste contexto.');
+  if (regra?.assinar_opcional?.some(id => regra.assinar.includes(id)))
+    throw new BadRequestException('Indique cada cargo em apenas um dos grupos de assinatura.');
   const substituicao = regra?.substituicao_assinatura;
   if (regra && substituicao) {
     const titular = opcoes.find(p => p.id === substituicao.titular);
@@ -151,20 +158,22 @@ export class AtuacaoModeloService {
     participantes: { presente: boolean; pessoa_id: string; papeis: string[] }[]) {
     const presentes = participantes.filter(p => p.presente);
     const exigidos = new Set([...(config.atuacao?.assinar ?? []), ...config.cargos_obrigatorios]);
+    const opcionais = new Set(config.atuacao?.assinar_opcional);
     const substituicao = config.atuacao?.substituicao_assinatura;
-    const exigeInstitucional = [...exigidos].some(id => !mesa.some(p => p.id === id));
+    const exigeInstitucional = [...exigidos, ...opcionais].some(id => !mesa.some(p => p.id === id));
     const porCargo = exigeInstitucional ? await this.papeisPorPessoa(tx, c, presentes.map(p => p.pessoa_id), dia) : new Map<string, Set<string>>();
-    const titularPresente = substituicao && [...porCargo.values()].some(cargos => cargos.has(substituicao.titular));
+    const titularPresente = !!substituicao && [...porCargo.values()].some(cargos => cargos.has(substituicao.titular));
     return presentes.map(p => {
       const mesa = p.papeis.filter(papel => ['PRESIDENTE','SECRETARIO'].includes(papel));
       const ocupados = porCargo.get(p.pessoa_id);
       const cargos = [...ocupados ?? []].filter(id => exigidos.has(id));
-      const substitui = !!substituicao && !titularPresente && ocupados?.has(substituicao.substituto) === true;
+      const substitui = substituiTitular(substituicao, ocupados, titularPresente);
       const obrigatorio = config.assinaturas_reuniao === 'PRESENTES' || (config.assinaturas_reuniao === 'MESA' && mesa.length > 0) ||
         substitui || cargos.length > 0 || p.papeis.some(papel => config.papeis_obrigatorios.includes(papel)) || mesa.some(papel => exigidos.has(papel + '_MESA'));
+      const opcional = [...ocupados ?? []].some(id => opcionais.has(id)) || mesa.some(papel => opcionais.has(papel + '_MESA'));
       return { pessoa_id: p.pessoa_id, papeis: [...new Set(p.papeis)], cargo_id: null,
-        cargos_ids: cargos.filter(id => config.cargos_obrigatorios.includes(id)), assina: obrigatorio, obrigatorio, responsavel: false,
-        fundamento: obrigatorio ? 'Presença confirmada e assinatura prevista no modelo da ata.' : '' };
+        cargos_ids: cargos.filter(id => config.cargos_obrigatorios.includes(id)), assina: obrigatorio || opcional, obrigatorio, responsavel: false,
+        fundamento: obrigatorio || opcional ? 'Presença confirmada e assinatura prevista no modelo da ata.' : '' };
     });
   }
 
@@ -190,16 +199,27 @@ export class AtuacaoModeloService {
     }
   }
 
-  async conferirAssinaturas(tx: Tx, c: Contexto, regra: Regra, entrada: VersaoInput) {
-    if (!regra?.assinar.length) return;
+  async conferirAssinaturas(tx: Tx, c: Contexto, regra: Regra, entrada: Pick<VersaoInput, 'reuniao_id' | 'data_documento' | 'conteudo'>, config?: Pick<ConfiguracaoModelo, 'assinaturas_reuniao' | 'papeis_obrigatorios' | 'cargos_obrigatorios'>, documento?: { ata?: boolean; termoDeLivro?: boolean }) {
+    if (!regra && !config?.assinaturas_reuniao) return;
+    regra ??= { criar: [], preparar: [], assinar: [] };
     const faltam = new Set(regra.assinar);
-    const participantes = entrada.reuniao_id && c.tipo === 'ASSEMBLEIA_GERAL' ? await tx.participante_reuniao.findMany({
+    const politicaExplicita = regra.assinar_opcional !== undefined || !!config?.assinaturas_reuniao;
+    if (!politicaExplicita && !faltam.size) return;
+    const signatarios = entrada.conteudo.arrolados.filter(p => p.assina && (p.obrigatorio || politicaExplicita));
+    const autorizados = new Set([...regra.assinar, ...(regra.assinar_opcional ?? [])]);
+    const exigeParticipantes = c.tipo === 'ASSEMBLEIA_GERAL' || !!regra.substituicao_assinatura ||
+      config?.assinaturas_reuniao === 'MESA' || config?.assinaturas_reuniao === 'PRESENTES' || !!config?.papeis_obrigatorios.length;
+    const registrados = entrada.reuniao_id && exigeParticipantes ? await tx.participante_reuniao.findMany({
       where: { igreja_id: c.igreja_id, contexto_id: c.id, reuniao_id: entrada.reuniao_id, presente: true },
       select: { pessoa_id: true, papeis: true },
     }) : [];
-    const signatarios = entrada.conteudo.arrolados.filter(p => p.assina && p.obrigatorio);
-    const exigeInstitucional = [...faltam].some(id => !mesa.some(papel => papel.id === id));
-    const cargos = exigeInstitucional ? await this.papeisPorPessoa(tx, c, signatarios.map(p => p.pessoa_id), entrada.data_documento) : null;
+    const participantes = comporMesaAta(registrados.map(p => ({ ...p, presente: true })), entrada.conteudo.mesa_ata,
+      id => ({ pessoa_id: id, presente: true, papeis: [] }));
+    const exigeInstitucional = documento?.termoDeLivro || [...autorizados, ...(config?.cargos_obrigatorios ?? [])].some(id => !mesa.some(papel => papel.id === id));
+    const pessoas = [...new Set([...signatarios, ...participantes].map(p => p.pessoa_id))];
+    const cargos = exigeInstitucional ? await this.papeisPorPessoa(tx, c, pessoas, entrada.data_documento) : null;
+    const substituicao = regra.substituicao_assinatura;
+    const titularPresente = !!substituicao && participantes.some(p => cargos?.get(p.pessoa_id)?.has(substituicao.titular));
     const r = entrada.reuniao_id && c.tipo === 'ASSEMBLEIA_GERAL' ? await tx.reuniao.findFirst({
       where: { id: entrada.reuniao_id, contexto_id: c.id, igreja_id: c.igreja_id },
       select: { id: true, contexto_id: true, igreja_id: true, instalacao_formal: true },
@@ -213,20 +233,38 @@ export class AtuacaoModeloService {
         : titulares.length === 1 ? titulares[0].pessoa_id : null;
       return { id, papel, pessoa: participantes.some(p => p.pessoa_id === pessoa) ? pessoa : null };
     });
+    const comparecentes = new Set(Object.values(entrada.conteudo.comparecimento?.listas ?? {}).flat());
+    let obrigatorioSemHabilitacao = false;
     for (const p of signatarios) {
-      if (!faltam.size) break;
       const titulares = cargos?.get(p.pessoa_id) ?? new Set<string>();
-      for (const id of titulares) faltam.delete(id);
-      const substituicao = regra.substituicao_assinatura;
-      if (substituicao && titulares.has(substituicao.substituto)) faltam.delete(substituicao.titular);
-      for (const m of mesaConfirmada) {
-        if (m.pessoa === p.pessoa_id && p.papeis.includes(m.papel)) faltam.delete(m.id);
+      const papeisDaMesa = mesaConfirmada.filter(m => m.pessoa === p.pessoa_id && p.papeis.includes(m.papel));
+      if (!p.obrigatorio) {
+        if (![...titulares, ...papeisDaMesa.map(m => m.id)].some(id => autorizados.has(id)))
+          throw new BadRequestException('Há um signatário facultativo sem cargo autorizado no modelo. Confira as pessoas arroladas.');
+        continue;
       }
+      const presente = participantes.find(item => item.pessoa_id === p.pessoa_id);
+      const substitui = (!entrada.reuniao_id || !!presente) && substituiTitular(substituicao, titulares, titularPresente);
+      const pelaReuniao = config?.assinaturas_reuniao === 'PRESENTES' && comparecentes.has(p.pessoa_id) || presente && (config?.assinaturas_reuniao === 'PRESENTES' ||
+        (config?.assinaturas_reuniao === 'MESA' && papeisDaMesa.length > 0));
+      const porPapel = config?.papeis_obrigatorios.some(papel => p.papeis.includes(papel) &&
+        (!entrada.reuniao_id || presente?.papeis.includes(papel)));
+      const porCargo = [...titulares, ...papeisDaMesa.map(m => m.id)].some(id =>
+        regra.assinar.includes(id) || config?.cargos_obrigatorios.includes(id));
+      const presidenteDoTermo = documento?.termoDeLivro && c.orgao?.tipo === 'CONSELHO' &&
+        p.papeis.includes('PRESIDENTE') && titulares.has('PRESIDENCIA_CONSELHO');
+      const titularDaMesaInstalada = documento?.ata && !!instalada && papeisDaMesa.length > 0;
+      if (!porCargo && !porPapel && !substitui && !pelaReuniao && !presidenteDoTermo && !titularDaMesaInstalada)
+        obrigatorioSemHabilitacao = true;
+      for (const id of titulares) faltam.delete(id);
+      if (substituicao && substitui) faltam.delete(substituicao.titular);
+      for (const m of papeisDaMesa) faltam.delete(m.id);
     }
     if (faltam.size) {
       const opcoes = await opcoesAtuacao(tx, c);
       const nomes = [...faltam].map(id => opcoes.find(p => p.id === id)?.nome ?? 'cargo indisponível');
       throw new BadRequestException('Falta assinatura obrigatória do titular em exercício: ' + nomes.join(', ') + '.');
     }
+    if (obrigatorioSemHabilitacao) throw new BadRequestException('Signatário obrigatório sem habilitação prevista no modelo.');
   }
 }

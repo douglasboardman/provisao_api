@@ -2,7 +2,7 @@ import { PDFDocument } from 'pdf-lib'
 import type { Page } from 'playwright'
 import { criarMotorImagens } from './motor-imagens'
 import { montarLeitura, estiloLeitura } from './leitura-paginada'
-import { paginarNotas, estiloParteNota } from './paginar-notas'
+import { paginarNotas, estiloParteNota, estiloNotaOrdenada, linhaNotas, type NotasPaginacao } from './paginar-notas'
 import { paragrafos, type ComposicaoPaginaV2 } from './composicao-pagina'
 
 type Imprimir = (page: Page, opcoes: Parameters<Page['pdf']>[0]) => Promise<Buffer>
@@ -12,6 +12,7 @@ export async function imprimirComposicao(
   comp: ComposicaoPaginaV2,
   arquivos: Record<string, string>,
   imprimir: Imprimir,
+  notas: NotasPaginacao = comp.notas,
 ) {
   const imagens = paragrafos([...comp.cabecalho, ...comp.corpo, ...comp.rodape]).flatMap((p) =>
     p.trechos.filter((t) => t.tipo === 'imagem'),
@@ -52,7 +53,8 @@ export async function imprimirComposicao(
       motor,
       montar,
       paginar,
-      entrada: { pagina: comp.pagina, notas: comp.notas, imagens, arquivos, estiloNota: estiloParteNota },
+      entrada: { pagina: comp.pagina, notas, imagens, arquivos,
+        estiloNota: comp.ordem_notas ? estiloNotaOrdenada : estiloParteNota, linhaNotas: comp.ordem_notas ? linhaNotas : undefined },
       css: estiloLeitura,
     },
   )

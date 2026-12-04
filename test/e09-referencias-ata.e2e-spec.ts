@@ -953,7 +953,7 @@ integracao('E09 – referências documentais', () => {
     const criar = (dadosReuniao: typeof dados) => http('post', '/secretaria/reunioes')
       .send({ contexto_id, idempotencia: randomUUID(), dados: dadosReuniao });
     await criar({ ...dados, itens_pauta: [{ ...itens[0], proponente_id: randomUUID() }] }).expect(400);
-    const { body: reuniao } = await criar(dados).expect(201);
+    const { body: reuniao } = await criar({ ...dados, itens_pauta: itens.map(i => ({ ...i, descricao: i.descricao + '…?!' })) }).expect(201);
     const caminho = '/secretaria/reunioes/' + reuniao.id;
     const inicial = (await http('get', caminho).expect(200)).body;
     expect(inicial.itens_pauta).toMatchObject(itens.map((item, i) => ({ ...item, ordem: i + 1 })));
@@ -975,6 +975,29 @@ integracao('E09 – referências documentais', () => {
     }).expect(201);
     const versao = (await http('get', '/secretaria/documentos/' + ata.id).expect(200)).body.versoes[0];
     expect(versao.conteudo.valores[campo.id].valor).toEqual(invertidos.map(i => i.descricao));
+    if (nome === 'Conselho') {
+      const lista = { id: randomUUID(), nome: 'Convidados presentes' };
+      const configuracao = configuracaoSchema.parse(modelo.configuracao);
+      const composicao = { ...composicao_padrao, corpo: [{ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [
+        { tipo: 'campo', campo_id: lista.id, apresentacao: 'em_linha' }, { tipo: 'campo', campo_id: campo.id, apresentacao: 'em_linha_numerada' },
+      ] }] };
+      const definido = await http('post', '/secretaria/modelos').send({ publicar: true, contexto_id, idempotencia: randomUUID(),
+        nome: 'Ata com listas de comparecentes', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...configuracao,
+          listas_comparecentes: [lista], composicao_padrao: composicao, definicoes: { ...configuracao.definicoes,
+            [lista.id]: { nome: lista.nome, tipo: 'texto', origem: 'manual', multiplo: true, manual_do_modelo: true } } } }).expect(201);
+      const criarMinuta = (ids: string[]) => http('post', '/secretaria/documentos').send({ contexto_id, restrito: false, idempotencia: randomUUID(),
+        versao: { modelo_versao_id: definido.body.versao_id, reuniao_id: reuniao.id, assunto: 'Ata com presenças', data_documento: data,
+          conteudo: { campos: {}, teor: '', anexos: [], arrolados: [], composicao,
+            efetivos: { presentes: 99, universo: 99 }, comparecimento: { automatico: true, listas: { geral: [pessoa], [lista.id]: ids },
+              nomes: { [pessoa]: 'Nome fornecido pelo cliente' } } } } });
+      await criarMinuta([randomUUID()]).expect(400);
+      const criada = await criarMinuta([pessoa, membro]).expect(201);
+      const conteudo = (await http('get', '/secretaria/documentos/' + criada.body.id).expect(200)).body.versoes[0].conteudo;
+      expect(conteudo.efetivos).toMatchObject({ presentes: 2, local: 'Templo' });
+      expect(conteudo.efetivos.universo).not.toBe(99);
+      expect(conteudo.valores[lista.id].valor).toEqual(['Membro de teste', 'Membro de teste']);
+      expect(conteudo.comparecimento.nomes[pessoa]).toBe('Membro de teste');
+    }
   });
 
   it('seleciona um local da igreja e conserva o endereço e usa a data da reunião por extenso na ata', async () => {

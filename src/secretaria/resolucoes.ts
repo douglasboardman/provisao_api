@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { Tx } from './secretaria-base.service';
 import type { ConfiguracaoModelo, ReuniaoInput, VersaoInput } from './secretaria.dto';
 import { resultadosResolucao, type ResolucaoInput } from './resolucoes.dto';
+import { referenciasResolucoes } from './composicao-pagina';
 
 const pessoaSelect = { pessoa_id: true, retrato: true, papeis: true } satisfies Prisma.arrolado_documentoSelect;
 export const incluirResolucao = {
@@ -18,6 +19,7 @@ type Resolucao = Prisma.resolucaoGetPayload<{ include: typeof incluirResolucao }
 export function entradaResolucoes(resolucoes: Resolucao[]): ResolucaoInput[] {
   return resolucoes.map((r) => ({
     item_pauta_id: r.item_pauta_id,
+    ...(r.referencia_texto_id && { referencia_texto_id: r.referencia_texto_id }),
     ordem: r.ordem,
     assunto: r.assunto,
     texto_proposta: r.texto_proposta,
@@ -32,10 +34,14 @@ export function entradaResolucoes(resolucoes: Resolucao[]): ResolucaoInput[] {
   }));
 }
 
-export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModelo, reuniao?: ReuniaoInput, pauta: { id: string }[] = []) {
+export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModelo, reuniao?: ReuniaoInput, pauta: { id: string; descricao: string }[] = [], tipo = 'ATA') {
   const resolucoes = versao.resolucoes ?? [];
   if (resolucoes.length && config.resolucoes === 'NAO_PERMITE')
     throw new BadRequestException('Modelo não permite resoluções.');
+  const referencias = new Set(referenciasResolucoes(versao.conteudo.composicao));
+  const ancoradas = resolucoes.flatMap(r => r.referencia_texto_id ? [r.referencia_texto_id] : []);
+  if (referencias.size !== ancoradas.length || ancoradas.some(id => !referencias.delete(id)) || (ancoradas.length && tipo !== 'ATA'))
+    throw new BadRequestException('Cada referência no corpo da ata deve corresponder a uma única resolução registrada.');
 
   const arrolados = new Map(versao.conteudo.arrolados.map((p) => [p.pessoa_id, p]));
   const participantes = new Map(reuniao?.participantes.map((p) => [p.pessoa_id, p]));
@@ -47,8 +53,11 @@ export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModel
     return participante?.presente && (participante.pode_propor ?? !!fundamento);
   };
   for (const r of resolucoes) {
-    if (r.item_pauta_id && !pauta.some(i => i.id === r.item_pauta_id))
-      throw new BadRequestException('O item selecionado não pertence à pauta desta reunião.');
+    if (r.item_pauta_id) {
+      const item = pauta.find(i => i.id === r.item_pauta_id);
+      if (!item) throw new BadRequestException('O item selecionado não pertence à pauta desta reunião.');
+      if (!r.assunto) r.assunto = Array.from(item.descricao.trim()).slice(0, 255).join('');
+    }
     if ([...r.proponentes_pessoas_ids, ...r.dissidentes_pessoas_ids].some((id) => !arrolados.has(id))) {
       throw new BadRequestException(
         `Resolução ${r.ordem}: proponentes e dissidentes devem estar arrolados nesta versão.`,
@@ -117,6 +126,8 @@ export function resolucoesDaEntrada(resolucoes: ResolucaoInput[], retratos: { pe
   const porPessoa = new Map(retratos.map(p => [p.pessoa_id, p.retrato]));
   const nomes = (ids: string[]) => ids.map(id => nomeComCargos(porPessoa.get(id))).sort((a,b) => a.localeCompare(b, 'pt-BR'));
   return [...resolucoes].sort((a,b) => a.ordem - b.ordem).map(r => ({
+    ...(r.referencia_texto_id && { referencia_texto_id: r.referencia_texto_id }),
+    ...(r.referencia_texto_id && { somente_deliberado: true }),
     ordem: r.ordem,
     assunto: r.assunto,
     proposta: r.texto_proposta,

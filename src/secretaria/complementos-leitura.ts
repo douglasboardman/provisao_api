@@ -14,6 +14,7 @@ const apuracaoRotulos = {
 } as const
 
 export function htmlResolucoes(resolucoes: ResolucaoLeitura[]) {
+  resolucoes = resolucoes.filter(r => !r.referencia_texto_id)
   if (!resolucoes.length) return ''
   const paragrafo = (label: string, conteudo: string) =>
     `<p><strong>${label}</strong> ${escape(conteudo).replace(/\n/g, '<br>')}</p>`
@@ -57,7 +58,35 @@ export function htmlSignatarios(nomes: string[]) {
   return nomes.map((s) => '<div class="signatario"><span></span>' + escape(s) + '</div>').join('')
 }
 
+export function textosResolucoesNoCorpo(resolucoes: ResolucaoLeitura[] = []) {
+  const textos = new Map<string, string>()
+  for (const r of resolucoes) {
+    if (!r.referencia_texto_id) continue
+    if (r.somente_deliberado) {
+      textos.set(r.referencia_texto_id, r.deliberado || r.proposta || '')
+      continue
+    }
+    // Fontes congeladas anteriormente preservam a apresentação usada na aprovação.
+    const partes = [r.assunto, r.resultado]
+    if (r.proposta && r.deliberado && r.proposta !== r.deliberado) partes.push('Proposta original: ' + r.proposta)
+    const teor = r.deliberado || r.proposta
+    if (teor) partes.push(teor)
+    if (r.proponentes.length) partes.push('Proponentes: ' + r.proponentes.join(', '))
+    if (r.secreta) partes.push('Votação secreta')
+    else if (r.dissidentes.length) partes.push('Dissidentes: ' + r.dissidentes.join(', '))
+    for (const [chave, rotulo] of Object.entries(apuracaoRotulos)) {
+      const total = r.apuracao?.[chave as keyof typeof apuracaoRotulos]
+      if (total !== undefined) partes.push(rotulo + ': ' + total)
+    }
+    if (r.eficaz) partes.push(r.dataEfeito ? 'Efeito em ' + r.dataEfeito.split('-').reverse().join('/') : 'Eficácia registrada')
+    textos.set(r.referencia_texto_id, partes.join(' — '))
+  }
+  return textos
+}
+
 export interface ResolucaoLeitura {
+  somente_deliberado?: boolean
+  referencia_texto_id?: string
   ordem: number
   assunto: string
   proposta?: string | null

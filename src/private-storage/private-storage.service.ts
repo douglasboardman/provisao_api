@@ -93,10 +93,10 @@ export class PrivateStorageService {
   }
 
   /** Metadados obtidos pelo servidor após autorizar o documento/versão; nunca aceitar do cliente. */
-  async readAuthorized(actor: Actor, file: Arquivo, tabelaAuditoria: 'arquivo_privado' | 'anexo_documento_consulta' = 'arquivo_privado'): Promise<Buffer> {
+  async readAuthorized(actor: Actor, file: Arquivo, tabelaAuditoria: 'arquivo_privado' | 'anexo_documento_consulta' = 'arquivo_privado', artefato?: 'via' | 'final' | 'scan' | 'manifesto'): Promise<Buffer> {
     if (file.igreja_id !== actor.igreja_id) throw new NotFoundException('Arquivo não encontrado.');
     const data = await this.readVerified(file);
-    await this.prisma.logs_atividades.create({ data: { igreja_id: actor.igreja_id, usuario_id: actor.sub, acao: logs_atividades_acao.DOWNLOAD, tabela_afetada: tabelaAuditoria, registro_id: file.id } });
+    await this.prisma.logs_atividades.create({ data: { igreja_id: actor.igreja_id, usuario_id: actor.sub, acao: logs_atividades_acao.DOWNLOAD, tabela_afetada: tabelaAuditoria, registro_id: file.id, ...(artefato && { dados_novos: { artefato } }) } });
     return data;
   }
 

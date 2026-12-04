@@ -4,11 +4,14 @@ export interface ParteNota { id: string; legenda: string; texto: string }
 export interface NumeroLinha { numero: number; centro: number }
 export interface FolhaNotas { inicio: number; fim: number; notas: ParteNota[]; numeros?: NumeroLinha[] }
 export const estiloParteNota = 'margin:0;border-top:1px solid #777;padding:2px 0 0;font-size:10pt;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;text-align:left'
+export const estiloNotaOrdenada = estiloParteNota.replace('#777', 'transparent')
+export const linhaNotas = 'linear-gradient(to right,#777 0 33%,transparent 33%) 1'
+export type NotasPaginacao = Record<string, { texto: string; numero?: number }>
 
 // Autocontida para também executar por page.evaluate no Chromium da API.
 export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaInicial, alturaDemais = alturaInicial, notas, fluxoImagens = false, numeracaoLinhas }: {
   corpo: HTMLElement | string; medidor: HTMLElement | string; altura: number; alturaDemais?: number; fluxoImagens?: boolean;
-  numeracaoLinhas?: 'continua' | 'por_pagina'; notas: Record<string, { texto: string }>
+  numeracaoLinhas?: 'continua' | 'por_pagina'; notas: NotasPaginacao
 }): FolhaNotas[] {
   let altura = alturaInicial
   const corpo = typeof origem === 'string' ? document.querySelector<HTMLElement>(origem)! : origem
@@ -29,6 +32,7 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   const walker = document.createTreeWalker(corpo, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
   const range = document.createRange()
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.parentElement?.closest('.signatario,.assinaturas')) continue
     if (fluxoImagens && n.parentElement?.closest('.imagem-caixa')) continue
     if (n instanceof HTMLElement) {
       if (fluxoImagens && n.matches('.imagem-na-linha,.imagem-marca')) incluir(n.getBoundingClientRect())
@@ -40,7 +44,7 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
         const paragrafoVazio = !!numeracaoLinhas && !!pai?.matches('p') && !pai.textContent?.trim()
         incluir(paragrafoVazio ? pai!.getBoundingClientRect() : n.getBoundingClientRect(), undefined, paragrafoVazio)
       }
-      else if (n.dataset.nota || n.tagName === 'IMG' || n.matches('hr.separador') || n.classList.contains('signatario')) incluir(n.getBoundingClientRect(), n.dataset.nota)
+      else if (n.dataset.nota || n.tagName === 'IMG' || n.matches('hr.separador') || n.matches('.signatario,.assinaturas')) incluir(n.getBoundingClientRect(), n.dataset.nota)
     } else if (!n.parentElement?.closest('[data-nota]')) {
       range.selectNodeContents(n)
       const textoVisivel = !!numeracaoLinhas && !!(n.textContent?.trim() || n.textContent?.includes('\n'))
@@ -61,9 +65,11 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
     return linhas
   }
   const linhas = agrupar(retangulos)
-  const numeros = new Map(Array.from(corpo.querySelectorAll<HTMLElement>('[data-nota]'), (n, i) => [n.dataset.nota!, i + 1]))
+  const numeros = new Map(Array.from(corpo.querySelectorAll<HTMLElement>('[data-nota]'), (n, i) => [n.dataset.nota!, notas[n.dataset.nota!]?.numero ?? i + 1]))
   function parte(id: string, texto: string, continuacao: boolean): ParteNota {
-    return { id, texto, legenda: numeros.get(id) + (continuacao ? '. (continuação) ' : '. ') }
+    const numero = numeros.get(id)!
+    const legenda = notas[id].numero === undefined ? numero + '.' : String(numero).replace(/\d/g, d => '⁰¹²³⁴⁵⁶⁷⁸⁹'[Number(d)])
+    return { id, texto, legenda: legenda + (continuacao ? ' (continuação) ' : ' ') }
   }
   function medir(n: ParteNota) {
     medidor.textContent = n.legenda + n.texto
@@ -71,7 +77,9 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   }
   const folhas: FolhaNotas[] = []
   let inicio = 0, fim = 0, rodape: ParteNota[] = [], ocupado = 0
+  const ordenadas = Object.values(notas).some(n => n.numero !== undefined)
   function virar() {
+    if (ordenadas) rodape.sort((a, b) => numeros.get(a.id)! - numeros.get(b.id)!)
     folhas.push({ inicio, fim, notas: rodape })
     altura = alturaDemais
     inicio = fim
@@ -84,7 +92,7 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
   // reserva ao menos o início de cada uma antes de repartir o espaço restante.
   function distribuir(partes: ParteNota[]) {
     while (partes.length) {
-      const minimos = partes.map(n => medir({ ...n, texto: Array.from(n.texto)[0] }))
+      const minimos = partes.map(n => medir({ ...n, texto: Array.from(n.texto)[0] ?? '' }))
       let reserva = minimos.reduce((a, b) => a + b, 0)
       if (fim - inicio + ocupado + reserva > altura + 0.01) throw impossivel()
       const proximas: ParteNota[] = []
@@ -117,15 +125,16 @@ export function paginarNotas({ corpo: origem, medidor: medida, altura: alturaIni
       if (fim > inicio || ocupado) virar()
     }
     const limite = i + 1 < linhas.length ? (linha.base + linhas[i+1].topo) / 2 : alturaCorpo
-    const novas = linha.ids.sort((a,b) => numeros.get(a)! - numeros.get(b)!).map(id => parte(id, notas[id].texto, false))
+    const novas = linha.ids.filter(id => notas[id]).sort((a,b) => numeros.get(a)! - numeros.get(b)!).map(id => parte(id, notas[id].texto, false))
     const alturas = novas.map(medir)
     const soma = alturas.reduce((a,b) => a + b, 0)
-    const parcial = limite - fim + soma > altura
-    const necessario = parcial ? novas.reduce((h,n) => h + medir({ ...n, texto: Array.from(n.texto)[0] }), 0) : soma
+    const parcial = !ordenadas && limite - fim + soma > altura
+    const necessario = parcial ? novas.reduce((h,n) => h + medir({ ...n, texto: Array.from(n.texto)[0] ?? '' }), 0) : soma
     if (limite - inicio + ocupado + necessario > altura && (fim > inicio || ocupado)) virar()
     if (limite - inicio > altura + 0.01) throw impossivel()
     fim = limite
     if (limite - inicio + ocupado + soma <= altura) novas.forEach((n, j) => inscrever(n, alturas[j]))
+    else if (ordenadas) throw new Error('A nota de rodapé precisa caber inteira na página da referência. Reduza o texto da nota ou ajuste as margens.')
     else distribuir(novas)
   }
   virar()

@@ -17,6 +17,7 @@ import {
 import { assinaturasDisponiveis } from './expedicao-estado';
 import { livrosDisponiveis, LivrosService } from './livros.service';
 import { imprimirComprovante } from './renderizador';
+import { leituraComposicaoSchema, notasSemAtribuicao } from './composicao-pagina';
 import { SecretariaBaseService, json } from './secretaria-base.service';
 
 const limite = 4;
@@ -65,6 +66,9 @@ export class ExpedicaoWorkerService {
   }
 
   private async preparar(e: Expedicao) {
+    const composicao = (e.versao.conteudo as { composicao?: { ordem_notas?: unknown } } | null)?.composicao;
+    if (composicao?.ordem_notas !== undefined && notasSemAtribuicao(leituraComposicaoSchema.parse(composicao)).length)
+      throw new Error('A versão contém notas de rodapé sem atribuição.');
     if (
       !atualAprovada(e) ||
       !obrigatoriosAtendidos(e) ||
@@ -192,7 +196,7 @@ export class ExpedicaoWorkerService {
         });
         const atualizado = await tx.documento.updateMany({
           where: { id: d.id, igreja_id: e.igreja_id, estado: 'APROVADO', versao_atual: e.versao.numero },
-          data: { estado: 'EXPEDIDO', revisao: { increment: 1 } },
+          data: { estado: 'EXPEDIDO', ...(d.numero_provisorio && { numero: d.numero_provisorio, numero_provisorio: null }), revisao: { increment: 1 } },
         });
         if (atualizado.count !== 1) throw new Error('Versão aprovada indisponível.');
         if (faces) await this.livros.efetivarExpedicao(tx, ator, e.versao_id, faces.id);

@@ -35,10 +35,10 @@ function textoHtml(trechos: Texto[], resolver: Resolver, escapar: Escapar) {
   }).join('');
 }
 
-export function regiaoHtml(blocos: ComposicaoPagina['corpo'], resolver: Resolver, escapar: Escapar, valores?: ValoresPagina, contar?: (n: number) => void, numerosNotas?: Map<string, number>, especial?: (b: Extract<ComposicaoPagina['corpo'][number], {tipo: 'imagem' | 'quebra' | 'assinaturas'}>) => string, imagem?: (i: ImagemPaginaV2) => string, listaNoParagrafo = false) {
+export function regiaoHtml(blocos: ComposicaoPagina['corpo'], resolver: Resolver, escapar: Escapar, valores?: ValoresPagina, contar?: (n: number) => void, numerosNotas?: Map<string, number>, especial?: (b: Extract<ComposicaoPagina['corpo'][number], {tipo: 'imagem' | 'quebra' | 'assinaturas'}>) => string, imagem?: (i: ImagemPaginaV2) => string, listaNoParagrafo = false, resolucoes?: ReadonlyMap<string, string>) {
   if (!blocos.length) return '<p><br></p>';
   return blocos.map(b => {
-    const internos = (p: typeof blocos) => regiaoHtml(p, resolver, escapar, valores, contar, numerosNotas, especial, imagem, listaNoParagrafo);
+    const internos = (p: typeof blocos) => regiaoHtml(p, resolver, escapar, valores, contar, numerosNotas, especial, imagem, listaNoParagrafo, resolucoes);
     if (b.tipo === 'lista') {
       const tag = b.ordenada ? 'ol' : 'ul';
       return '<' + tag + '>' + b.itens.map(item => '<li>' + internos(item) + '</li>').join('') + '</' + tag + '>';
@@ -80,6 +80,13 @@ export function regiaoHtml(blocos: ComposicaoPagina['corpo'], resolver: Resolver
         linha += '<sup data-nota="' + escapar(t.nota_id) + '">' + numero + '</sup>';
         continue;
       }
+      if (t.tipo === 'referencia_resolucao') {
+        const texto = resolucoes?.get(t.referencia_id);
+        if (!texto) throw new Error('Resolução da composição indisponível.');
+        contar?.(texto.length);
+        linha += span(t, texto, escapar);
+        continue;
+      }
       const itens = itensCampo(t, valores);
       if (!itens.length) continue;
       contar?.(itens.reduce((n, x) => n + x.length + 1, 0));
@@ -92,7 +99,7 @@ export function regiaoHtml(blocos: ComposicaoPagina['corpo'], resolver: Resolver
         descarregarLinha();
         const tag = t.apresentacao === 'lista_numerada' ? 'ol' : 'ul';
         partes.push('<' + tag + '>' + itens.map(item => '<li>' + span(t, item, escapar) + '</li>').join('') + '</' + tag + '>');
-      } else linha += span(t, textoGrupo(itens), escapar);
+      } else linha += span(t, textoGrupo(itens, t.apresentacao), escapar);
     }
     descarregarTexto();
     descarregarLinha();

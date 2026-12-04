@@ -5,7 +5,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
 /** Sessões opacas persistidas, verificadas a cada requisição. */
 @Injectable()
 export class SessionService {
-  static readonly lifetimeMs = 60 * 60 * 1000;
+  static readonly lifetimeMs = 8 * 60 * 60 * 1000;
   constructor(private readonly prisma: PrismaService) {}
 
   private digest(token: string): string | null {

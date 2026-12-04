@@ -4,6 +4,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  ForbiddenException,
   NotFoundException,
   UnauthorizedException,
   ServiceUnavailableException,
@@ -60,12 +61,13 @@ export class AssinaturasService {
       include: incluirExpedicao,
     });
     if (!e) throw new NotFoundException('Fluxo de assinatura não encontrado para esta versão.');
-    return e;
+    return { documento, e };
   }
 
   private async comandar(tx: Tx, ator: AtorSecretaria, id: string, v: { versao_id: string; revisao: number }) {
-    const e = await this.expedicaoDoDocumento(tx, ator, id, v.versao_id);
-    const operador = await this.base.competente(tx, ator, e.contexto_id, 'pode_aprovar');
+    const { documento, e } = await this.expedicaoDoDocumento(tx, ator, id, v.versao_id);
+    const operador = await this.base.autorDaColeta(tx, ator, documento, e.versao, e.operador_id)
+      ? await this.base.operador(tx, ator) : await this.base.competente(tx, ator, e.contexto_id, 'pode_aprovar');
     this.base.conferirRevisao(e.versao.documento.revisao, v.revisao);
     return { e, operador };
   }
@@ -99,7 +101,8 @@ export class AssinaturasService {
           },
         });
         const agora = new Date();
-        return expedicoes.map((e) => ({
+        return Promise.all(expedicoes.map(async (e) => ({
+          pode_operar_coleta: await this.base.autorDaColeta(tx, ator, documento, e.versao, e.operador_id),
           versao_id: e.versao_id,
           modalidade: e.modalidade,
           estado: e.estado,
@@ -145,7 +148,7 @@ export class AssinaturasService {
               },
             };
           }),
-        }));
+        })));
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
     );
@@ -206,27 +209,58 @@ export class AssinaturasService {
       if (anterior && anterior.outbox?.estado !== 'FALHOU' && anterior.criado_em.getTime() > Date.now() - 60_000) {
         throw new ConflictException('Aguarde um minuto antes de reenviar.');
       }
-      const email = normalizarEmail((a.retrato as { email?: string | null }).email);
-      const conta = await this.identidadeCanal(tx, e.igreja_id, a.pessoa_id, email);
       await this.arquivos.vincularMatriz(tx, e);
-      await revogarConvites(tx, e.versao_id, a.id);
-      const token = randomBytes(32).toString('hex');
-      const convite = await tx.convite_assinatura.create({
-        data: {
-          igreja_id: e.igreja_id,
-          contexto_id: e.contexto_id,
-          versao_id: e.versao_id,
-          arrolado_id: a.id,
-          usuario_id: conta?.id,
-          auth_version: conta?.auth_version,
-          email,
-          hash: sha256(token),
-          expira_em: new Date(Date.now() + 48 * 60 * 60_000),
-        },
-      });
-      await this.outbox.enqueueSignature(tx, convite.id, token);
+      const convite = await this.criarConvite(tx, e, a);
       return { id, convite_id: convite.id };
     });
+  }
+
+  private async criarConvite(tx: Tx, e: Expedicao, a: Expedicao['versao']['arrolados'][number]) {
+    const email = normalizarEmail((a.retrato as { email?: string | null }).email);
+    const conta = await this.identidadeCanal(tx, e.igreja_id, a.pessoa_id, email);
+    await revogarConvites(tx, e.versao_id, a.id);
+    const token = randomBytes(32).toString('hex');
+    const convite = await tx.convite_assinatura.create({
+      data: {
+        igreja_id: e.igreja_id,
+        contexto_id: e.contexto_id,
+        versao_id: e.versao_id,
+        arrolado_id: a.id,
+        usuario_id: conta?.id,
+        auth_version: conta?.auth_version,
+        email,
+        hash: sha256(token),
+        expira_em: new Date(Date.now() + 48 * 60 * 60_000),
+      },
+    });
+    await this.outbox.enqueueSignature(tx, convite.id, token);
+    return convite;
+  }
+
+  async iniciarColetaDaMatriz(tx: Tx, versaoId: string, ator: { sub: string; igreja_id: string }) {
+    const e = await tx.expedicao_documento.findFirst({ where: { versao_id: versaoId, igreja_id: ator.igreja_id, estado: 'AGUARDANDO' }, include: incluirExpedicao });
+    const fonte = e?.versao.fonte_congelada;
+    if (!e || !atualAprovada(e) || !fonte || typeof fonte !== 'object' || Array.isArray(fonte) || !fonte.encaminhamento_assinaturas) return;
+    if (e.modalidade === 'FISICA') {
+      await this.gerarVia(tx, e, ator, randomUUID(), false);
+      return;
+    }
+    await this.arquivos.vincularMatriz(tx, e);
+    for (const a of e.versao.arrolados) {
+      await this.autorizarSignatario(tx, e, a.pessoa_id);
+      await this.criarConvite(tx, e, a);
+    }
+  }
+
+  async conferirCanaisAta(tx: Tx, igreja: string, pessoas: { pessoa_id: string; retrato: unknown; assina: boolean }[]) {
+    for (const p of pessoas.filter(p => p.assina)) {
+      const r = p.retrato as { nome: string; email?: string | null };
+      try { await this.identidadeCanal(tx, igreja, p.pessoa_id, normalizarEmail(r.email)); }
+      catch (erro) {
+        if (erro instanceof ConflictException) throw new ConflictException(r.nome + ': ' + erro.message);
+        throw erro;
+      }
+    }
   }
 
   revogar(ator: AtorSecretaria, id: string, dados: unknown) {
@@ -249,19 +283,23 @@ export class AssinaturasService {
       const derivacao =
         e.modalidade === 'ELETRONICA' && e.estado === 'CONCLUIDA' && e.versao.documento.estado === 'EXPEDIDO';
       if (!derivacao) this.exigirColeta(e, 'FISICA');
-      if (e.via_id) return { id };
-      const { matriz } = await this.arquivos.vincularMatriz(tx, e);
-      const bytes = await this.arquivos.storage.readVerified(matriz);
-      const via = await carimbarPdf(
-        bytes,
-        derivacao
-          ? 'DERIVAÇÃO PARA COLETA FÍSICA - SEM ASSINATURAS FÍSICAS'
-          : 'VIA APROVADA PARA COLETA FÍSICA - ASSINATURAS PENDENTES',
-      );
-      const arquivo = await this.arquivos.storage.saveArtifact(tx, ator, arquivoId, via, LIMITE_ARTEFATO_EXPEDICAO);
-      await tx.expedicao_documento.update({ where: { id: e.id }, data: { via_id: arquivo.id } });
+      await this.gerarVia(tx, e, ator, arquivoId, derivacao);
       return { id };
     });
+  }
+
+  private async gerarVia(tx: Tx, e: Expedicao, ator: { sub: string; igreja_id: string }, arquivoId: string, derivacao: boolean) {
+    if (e.via_id) return;
+    const { matriz } = await this.arquivos.vincularMatriz(tx, e);
+    const bytes = await this.arquivos.storage.readVerified(matriz);
+    const via = await carimbarPdf(
+      bytes,
+      derivacao
+        ? 'DERIVAÇÃO PARA COLETA FÍSICA - SEM ASSINATURAS FÍSICAS'
+        : 'VIA APROVADA PARA COLETA FÍSICA - ASSINATURAS PENDENTES',
+    );
+    const arquivo = await this.arquivos.storage.saveArtifact(tx, ator, arquivoId, via, LIMITE_ARTEFATO_EXPEDICAO);
+    await tx.expedicao_documento.update({ where: { id: e.id }, data: { via_id: arquivo.id } });
   }
 
   async conferir(ator: AtorSecretaria, id: string, dados: unknown, bytes: Buffer | undefined) {
@@ -350,13 +388,13 @@ export class AssinaturasService {
 
   async baixar(ator: AtorSecretaria, id: string, versaoId: string, tipo: 'via' | 'final' | 'scan' | 'manifesto') {
     const e = await this.base.prisma.$transaction(async tx => {
-      const expedicao = await this.expedicaoDoDocumento(tx, ator, id, versaoId, true, tipo !== 'via');
+      const { e: expedicao } = await this.expedicaoDoDocumento(tx, ator, id, versaoId, true, tipo !== 'via');
       await verificarImagensDasMatrizes(tx, ator.igreja_id, ator.sub, [versaoId]);
       return expedicao;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     if (tipo === 'manifesto' && e.manifesto_final && e.arquivo_final) {
-      await this.arquivos.storage.readAuthorized(ator, e.arquivo_final, 'anexo_documento_consulta');
       if (hashAto(e.manifesto_final as Prisma.JsonObject) !== e.final_sha256) throw new ServiceUnavailableException('Integridade do manifesto de expedição inválida.');
+      await this.arquivos.storage.readAuthorized(ator, e.arquivo_final, 'anexo_documento_consulta', 'manifesto');
       return {
         bytes: Buffer.from(JSON.stringify({ sha256: e.final_sha256, manifesto: e.manifesto_final }, null, 2)),
         nome: 'manifesto-expedicao.json',
@@ -369,7 +407,7 @@ export class AssinaturasService {
       final: 'documento-expedido.pdf',
       scan: 'digitalizacao-original.pdf',
     }[tipo as 'via' | 'final' | 'scan'];
-    return { bytes: await this.arquivos.storage.readAuthorized(ator, file, 'anexo_documento_consulta'), nome };
+    return { bytes: await this.arquivos.storage.readAuthorized(ator, file, 'anexo_documento_consulta', tipo), nome };
   }
 
   private async abrirConvite(tx: Tx, token: string, cookie?: string) {

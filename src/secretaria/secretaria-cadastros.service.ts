@@ -20,7 +20,8 @@ import { validarEncadeamento } from './encadeamento';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { SecretariaBaseService, AtorSecretaria, Tx, dataCivil, estadosConsultaDocumental, json } from './secretaria-base.service';
-import { ocorrencias } from './composicao-pagina';
+import { notasSemAtribuicao, ocorrencias } from './composicao-pagina';
+import { camposManuaisDaAta } from './campos-documento';
 import * as dto from './secretaria.dto';
 import { arquivoSemVinculoDeExpedicao, PrivateStorageService } from '../private-storage/private-storage.service';
 import { bytesLogoDocumental, decodificarImagemDocumental, limitePixelsDocumento } from './imagens-documentais';
@@ -33,7 +34,7 @@ async function fusoDaReuniao(tx: Tx, igreja_id: string) {
 function comDataHora<T extends Parameters<typeof locaisDaReuniao>[0] & { data: Date; dados: Prisma.JsonValue }>(reuniao: T, fuso?: string) {
   const horarios = reuniao.dados as { inicio?: string; fim?: string };
   const { local_cadastrado, ...registro } = reuniao;
-  return { ...registro, ...locaisDaReuniao(reuniao), ...dataReuniaoPorExtenso(reuniao.data), ...horariosDaReuniao(horarios.inicio, horarios.fim, fuso) };
+  return { ...registro, fuso_iana: fuso ?? 'UTC', ...locaisDaReuniao(reuniao), ...dataReuniaoPorExtenso(reuniao.data), ...horariosDaReuniao(horarios.inicio, horarios.fim, fuso) };
 }
 
 type Planejamento = { dados: Prisma.JsonValue; local_id: string | null; local_retrato: Prisma.JsonValue;
@@ -92,7 +93,7 @@ export class SecretariaCadastrosService {
       const { somenteAtas, somenteConsultaDocumental } = await this.base.contextoDeAtas(tx, a, contexto_id, true);
       const restritos = (await this.base.concessoes(tx, a, contexto_id)).some(c => c.pode_consultar_restritos);
       const recorte = { igreja_id: a.igreja_id, contexto_id };
-      const where = { ...recorte, ...(somenteAtas && { tipo: 'ATA' as const }), ...filtroVisibilidadeDocumentos(restritos, await contextosDasAtasRestritas(tx,a.igreja_id,a.sub)),
+      const where = { ...recorte, excluido_em: null, ...(somenteAtas && { tipo: 'ATA' as const }), ...filtroVisibilidadeDocumentos(restritos, await contextosDasAtasRestritas(tx,a.igreja_id,a.sub)),
         ...(somenteConsultaDocumental && { estado: { in: [...estadosConsultaDocumental] }, versoes: { some: { congelado_em: { not: null } } } }) };
       const [documentos, atas, em_edicao, reunioes] = await Promise.all([
         tx.documento.count({ where }), tx.documento.count({ where: { ...where, tipo: 'ATA' } }),
@@ -132,7 +133,23 @@ export class SecretariaCadastrosService {
         podeEditar = !regra || permissoes.criar || permissoes.preparar;
       }
       const mesa = r.instalacao_formal ? await mesaVigente(tx, r) : null;
+      const atas = await tx.documento_versao.findMany({
+        where: {
+          reuniao_id: r.id, igreja_id: a.igreja_id, contexto_id: r.contexto_id, congelado_em: { not: null },
+          expedicao: { estado: 'CONCLUIDA' },
+          documento: { tipo: 'ATA', estado: 'EXPEDIDO', ...filtroVisibilidadeDocumentos(false, await contextosDasAtasRestritas(tx, a.igreja_id, a.sub)) },
+        },
+        select: { documento_id: true, numero: true, assunto: true, conteudo: true, modelo: { select: { configuracao: true } },
+          documento: { select: { versao_atual: true } } },
+        orderBy: [{ expedicao: { expedido_em: 'desc' } }, { id: 'asc' }],
+      });
+      const dados_das_atas = atas.flatMap(ata => {
+        if (ata.numero !== ata.documento.versao_atual) return [];
+        const campos = camposManuaisDaAta(ata.modelo?.configuracao, ata.conteudo);
+        return campos.length ? [{ documento_id: ata.documento_id, versao: ata.numero, assunto: ata.assunto, campos }] : [];
+      });
       return { ...r, mesa_atual_id: mesa?.id ?? null, convocacao_em_curso: emCurso ? { documento_id: emCurso.documento.id, versao_id: emCurso.id, pode_editar: podeEditar } : null,
+        dados_das_atas,
         convocacoes: editais.map(edital => {
         const fonte = (edital.fonte_congelada as { reuniao?: typeof r } | null)?.reuniao;
         const assinatura = (edital.conteudo as dto.VersaoInput['conteudo']).planejamento_origem;
@@ -150,11 +167,12 @@ export class SecretariaCadastrosService {
       const concessoes = await this.base.concessoes(tx, a);
       const consultaConselho = await this.base.podeConsultarAcervoConselho(tx, u);
       const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: a.igreja_id }, include: { igreja: { select: { nome: true } }, orgao: { select: { nome: true, sigla: true, tipo: true, constituicao: true, ativo: true, tipo_padrao: true, gestao_presidencial: true } } }, orderBy: { orgao: { nome: 'asc' } } });
+      const fuso = await fusoDaReuniao(tx, a.igreja_id) ?? 'UTC';
       const visiveis = (await Promise.all(contextos.map(async c => ({ c, visivel: await this.base.contextoVisivel(tx, c, u) })))).filter(x => x.visivel || consultaConselho || acessoAtas.get(x.c.id)?.ler);
       return Promise.all(visiveis.map(async ({ c: { igreja, ...c }, visivel }) => {
         const grants = visivel ? concessoes.filter(g => g.contexto_id === c.id) : [];
         const podePreparar = visivel && c.orgao.ativo && ((u.perfil === 'COMUM' && (await this.base.papeisContextuais(tx, c, u)).size > 0) || (u.perfil !== 'AUDITOR' && grants.some(g => g.pode_aprovar || g.pode_deliberar)));
-        return { ...c, pode_gerir_modelos: visivel && c.orgao.ativo && (u.perfil === 'ADMINISTRADOR' || await this.base.podeEditarAtaLegada(tx, c, u)), pode_editar_ata_legada: visivel && await this.base.podeEditarAtaLegada(tx, c, u), somente_atas: !visivel && !consultaConselho, somente_consulta_documental: !visivel && consultaConselho, pode_classificar_ata: !!acessoAtas.get(c.id)?.classificar, ...(!visivel && { registro_livro: false }), nome: c.orgao.nome, sigla: c.orgao.sigla ?? c.sigla, por_extenso: contextoPorExtenso(c.orgao.nome, igreja.nome), editor_pagina: editorPaginaHabilitado(c.id), pode_preparar: podePreparar,
+        return { ...c, fuso_iana: fuso, pode_gerir_modelos: visivel && c.orgao.ativo && (u.perfil === 'ADMINISTRADOR' || await this.base.podeEditarAtaLegada(tx, c, u)), pode_editar_ata_legada: visivel && await this.base.podeEditarAtaLegada(tx, c, u), somente_atas: !visivel && !consultaConselho, somente_consulta_documental: !visivel && consultaConselho, pode_classificar_ata: !!acessoAtas.get(c.id)?.classificar, ...(!visivel && { registro_livro: false }), nome: c.orgao.nome, sigla: c.orgao.sigla ?? c.sigla, por_extenso: contextoPorExtenso(c.orgao.nome, igreja.nome), editor_pagina: editorPaginaHabilitado(c.id), pode_preparar: podePreparar,
           pode_instalar_mesa: c.orgao.ativo && c.tipo === 'ASSEMBLEIA_GERAL' && u.perfil !== 'AUDITOR' && grants.some(g => g.pode_instalar_mesa),
           pode_agendar: podePreparar && await this.base.atuacao.podeAgendar(tx, c, u.pessoa_id),
           pode_aprovar: c.orgao.ativo && u.perfil !== 'AUDITOR' && !!u.pessoa_id && grants.some(g => g.pode_aprovar),
@@ -286,7 +304,7 @@ export class SecretariaCadastrosService {
   salvarCampo(a: AtorSecretaria, dados: unknown, id?: string) {
     const v = id ? dto.validar(dto.editarCampoSchema, dados) : dto.validar(dto.criarCampoSchema, dados);
     const definicao = dto.definicaoCampo.parse({ nome: v.nome, tipo: v.tipo, multiplo: v.multiplo, origem: v.origem });
-    if (v.origem !== 'manual' && (v.multiplo !== (['presentes', 'pauta_reuniao', 'deliberacoes_reuniao'].includes(v.origem)) || v.tipo !== (['numero_documento','numero_livro','capacidade_folhas_livro'].includes(v.origem) ? 'numero' : ['data_documento','data_prevista_reuniao'].includes(v.origem) ? 'data' : 'texto'))) {
+    if (v.origem !== 'manual' && (v.multiplo !== (['presentes', 'pauta_reuniao', 'deliberacoes_reuniao'].includes(v.origem)) || v.tipo !== (['numero_documento','numero_livro','capacidade_folhas_livro'].includes(v.origem) ? 'numero' : ['data_documento','data_prevista_reuniao','data_encerramento_reuniao'].includes(v.origem) ? 'data' : 'texto'))) {
       throw new BadRequestException('Tipo ou multiplicidade incompatível com a origem.');
     }
     return this.base.comando(a, id ? 'CAMPO_EDITAR' : 'CAMPO_CRIAR', id ?? null, v, async tx => {
@@ -304,9 +322,18 @@ export class SecretariaCadastrosService {
     const ids = [...new Set([...usos.map(c => c.campo_id), ...(config.obrigatorios_biblioteca ?? [])])];
     if (ids.length > 100) throw new BadRequestException('Confira os campos usados no modelo.');
     const campos = ids.length ? await tx.campo_secretaria.findMany({ where: { igreja_id, ativo: true, id: { in: ids } }, include: { mapeamento: { select: { cadastro: true, propriedade: true, transformacao: true } } } }) : [];
-    if (ids.length !== campos.length) throw new BadRequestException('O modelo contém campo indisponível na biblioteca da igreja.');
-    const definicoes = Object.fromEntries(campos.map(({ id, nome, tipo, multiplo, origem, mapeamento }) =>
+    const definicoes: NonNullable<dto.ConfiguracaoModelo['definicoes']> = Object.fromEntries(campos.map(({ id, nome, tipo, multiplo, origem, mapeamento }) =>
       [id, { ...dto.definicaoCampo.parse({ nome, tipo, multiplo, origem }), mapeamento }]));
+    for (const id of ids) {
+      const campo = config.definicoes?.[id];
+      if (campo?.manual_do_modelo && !definicoes[id]) definicoes[id] = campo;
+      else if (!definicoes[id] || campo?.manual_do_modelo)
+        throw new BadRequestException('O modelo contém campo indisponível na biblioteca da igreja.');
+    }
+    for (const uso of usos) {
+      if (uso.preenchimento_manual && definicoes[uso.campo_id].origem !== 'manual')
+        throw new BadRequestException('Escolha um campo de origem manual para preenchimento pelo redator.');
+    }
     for (const uso of usos) if (!definicoes[uso.campo_id].multiplo && (uso.apresentacao !== 'individual' || uso.indice)) throw new BadRequestException('Apresentação incompatível com o campo.');
     for (const id of ids) {
       const anterior = config.definicoes?.[id];
@@ -365,9 +392,17 @@ export class SecretariaCadastrosService {
     });
   }
 
-  private conferirFinalidadeTermo(v: { tipo: 'ATA' | 'OUTRO'; finalidade: string; configuracao: dto.ConfiguracaoModelo }) {
+  private conferirRegrasModelo(v: { tipo: 'ATA' | 'OUTRO'; finalidade: string; configuracao: dto.ConfiguracaoModelo }, publicar: boolean) {
+    if (publicar && notasSemAtribuicao(v.configuracao.composicao_padrao).length)
+      throw new BadRequestException('Atribua todas as notas de rodapé no corpo do modelo antes de publicar.');
+    const campoPessoaIncompativel = v.tipo === 'ATA' ? 'pessoa' : 'pessoa_presente';
+    if (Object.values(v.configuracao.definicoes ?? {}).some(c => c.tipo === campoPessoaIncompativel))
+      throw new BadRequestException('Confira o tipo de campo de pessoa permitido para este documento.');
+    if (v.tipo !== 'ATA' && v.configuracao.listas_comparecentes?.length) throw new BadRequestException('Listas de comparecentes exigem um modelo de ata.');
     if (v.tipo !== 'ATA' && v.configuracao.assinaturas_reuniao && v.configuracao.assinaturas_reuniao !== 'CARGOS')
       throw new BadRequestException('A assinatura pela mesa ou pelos presentes exige um modelo de ata.');
+    if (publicar && v.tipo === 'ATA' && v.configuracao.assinaturas_reuniao === 'CARGOS' && !v.configuracao.atuacao?.assinar.length)
+      throw new BadRequestException('Selecione pelo menos um cargo para assinar a ata antes de publicar o modelo.');
     if (dto.finalidadeTermo(v.finalidade) && (v.tipo !== 'OUTRO' || dto.politicaLivro(v.configuracao) !== 'NAO_PERMITE')) {
       throw new BadRequestException('Use tipo OUTRO e vinculação própria para termos de abertura e encerramento.');
     }
@@ -375,7 +410,7 @@ export class SecretariaCadastrosService {
 
   criarModelo(a: AtorSecretaria, dados: unknown) {
     const v = dto.validar(dto.modeloSchema, dados);
-    this.conferirFinalidadeTermo(v);
+    this.conferirRegrasModelo(v, !!v.publicar);
     return this.base.comando(a, 'CRIAR_MODELO', v.contexto_id, v, async tx => {
       const u = await this.base.operador(tx, a);
       await this.base.contextoAtivo(tx, a, v.contexto_id);
@@ -486,7 +521,7 @@ export class SecretariaCadastrosService {
 
   salvarModelo(a: AtorSecretaria, id: string, dados: unknown, acao: 'rascunho' | 'publicar' | 'versionar') {
     const v = dto.validar(dto.modeloVersaoSchema, dados);
-    this.conferirFinalidadeTermo(v);
+    this.conferirRegrasModelo(v, acao !== 'rascunho');
     return this.base.comando(a, { rascunho: 'SALVAR_RASCUNHO_MODELO', publicar: 'PUBLICAR_MODELO', versionar: 'VERSIONAR_MODELO' }[acao], id, v, async tx => {
       const m = await this.modeloParaEditar(tx, a, id, v.revisao);
       if (!m.rascunho && acao !== 'versionar') throw new ConflictException('Abra o modelo para edição antes de salvar ou publicar.');
@@ -544,6 +579,23 @@ export class SecretariaCadastrosService {
       return tx.pessoas.findMany({ where: { igreja_id: a.igreja_id, id: { in: ids } },
         select: { id: true, nome_completo: true }, orderBy: { nome_completo: 'asc' } });
     }, { isolationLevel: 'RepeatableRead' });
+  }
+
+  pessoasParaCampos(a: AtorSecretaria, contexto: string, versao: string) {
+    return this.base.prisma.$transaction(async tx => {
+      const modelo = await tx.modelo_documento_versao.findFirst({
+        where: { id: versao, igreja_id: a.igreja_id, contexto_id: contexto },
+        select: { configuracao: true, tipo: true },
+      });
+      if (!modelo || modelo.tipo !== 'ATA' && !Object.values(dto.validar(dto.configuracaoSchema, modelo.configuracao).definicoes ?? {}).some(c => c.tipo === 'pessoa'))
+        throw new NotFoundException('Modelo com campo de pessoa indisponível neste contexto.');
+      await this.base.autorizarModelo(tx, a, contexto, modelo.configuracao, 'editar');
+      return tx.pessoas.findMany({
+        where: { igreja_id: a.igreja_id },
+        select: { id: true, nome_completo: true },
+        orderBy: [{ nome_completo: 'asc' }, { id: 'asc' }],
+      });
+    });
   }
 
   async cargos(a: AtorSecretaria, contexto: string) {
@@ -685,9 +737,12 @@ export class SecretariaCadastrosService {
     itens?: { id?: string; descricao: string; proponente_id: string | null }[]) {
     const atuais = await tx.item_pauta_reuniao.findMany({ where: { reuniao_id: r.id }, orderBy: { ordem: 'asc' } });
     if (!itens) {
-      if (atuais.map(i => i.descricao).join('\n') === pauta) return;
-      if (atuais.length > 1 || atuais.some(i => i.proponente_id)) throw new ConflictException('Edite a pauta por itens para preservar os proponentes.');
-      itens = [{ id: atuais[0]?.id, descricao: pauta, proponente_id: null }];
+      if (atuais.length && dto.limparItemPauta(atuais.map(i => i.descricao).join('\n')) === pauta) {
+        itens = atuais.map(i => ({ id: i.id, descricao: dto.limparItemPauta(i.descricao), proponente_id: i.proponente_id }));
+      } else {
+        if (atuais.length > 1 || atuais.some(i => i.proponente_id)) throw new ConflictException('Edite a pauta por itens para preservar os proponentes.');
+        itens = [{ id: atuais[0]?.id, descricao: pauta, proponente_id: null }];
+      }
     }
     const ids = [...new Set(itens.flatMap(i => i.proponente_id ? [i.proponente_id] : []))];
     if (ids.length && await tx.pessoas.count({ where: { igreja_id: r.igreja_id, id: { in: ids } } }) !== ids.length)
@@ -700,7 +755,7 @@ export class SecretariaCadastrosService {
     if (!mantidos.length) {
       const disponiveis = [...atuais];
       itens = itens.map(item => {
-        const i = disponiveis.findIndex(a => a.descricao === item.descricao && a.proponente_id === item.proponente_id);
+        const i = disponiveis.findIndex(a => dto.limparItemPauta(a.descricao) === item.descricao && a.proponente_id === item.proponente_id);
         if (i < 0) return item;
         const [anterior] = disponiveis.splice(i, 1);
         mantidos.push(anterior.id);

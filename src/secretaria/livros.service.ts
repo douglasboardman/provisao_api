@@ -383,7 +383,7 @@ export class LivrosService {
         });
         const [termos, eventos, complementos, atasLegadas, termosLegados] = await Promise.all([
           tx.documento_versao.findMany({
-            where: { livro_id: id, documento: sigilo, modelo: { finalidade: { in: ['TERMO_ABERTURA', 'TERMO_ENCERRAMENTO'] } } },
+            where: { livro_id: id, documento: { ...sigilo, excluido_em: null }, modelo: { finalidade: { in: ['TERMO_ABERTURA', 'TERMO_ENCERRAMENTO'] } } },
             select: {
               id: true,
               assunto: true,

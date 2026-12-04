@@ -3,7 +3,7 @@ import { rascunhoEfetivos, retratoModeloReuniao } from './regras-modelo-reuniao'
 import { camposNumeracao } from './numeracao-campos';
 import { camposDataHoraReuniao } from './data-reuniao';
 import { BadRequestException } from '@nestjs/common';
-import { paragrafos, paginaTextoSchema, valoresPaginaSchema } from './composicao-pagina';
+import { paragrafos, paginaTextoSchema, referenciasResolucoes, valoresPaginaSchema } from './composicao-pagina';
 import { camposEndereco } from './local-reuniao';
 import { z } from 'zod';
 import { resolucoesSchema } from './resolucoes.dto';
@@ -37,6 +37,13 @@ export const definicaoCampo = z.strictObject({
 });
 export const criarCampoSchema = definicaoCampo.extend(chave);
 export const editarCampoSchema = criarCampoSchema.extend({ ...revisao, ativo: z.boolean() });
+const definicaoCampoModelo = definicaoCampo.extend({
+  tipo: z.enum(['texto', 'numero', 'data', 'sim_nao', 'horario', 'pessoa_presente', 'pessoa']),
+  manual_do_modelo: z.literal(true).optional(),
+  mapeamento: z.strictObject({ cadastro: z.string(), propriedade: z.string(), transformacao: z.string().nullable() }).nullable().optional(),
+}).refine(d => d.manual_do_modelo
+  ? d.origem === 'manual' && (!d.multiplo || d.tipo === 'texto') && !d.mapeamento && ['texto', 'horario', 'pessoa_presente', 'pessoa'].includes(d.tipo)
+  : ['texto', 'numero', 'data', 'sim_nao'].includes(d.tipo), 'Definição inválida para campo manual do modelo.');
 const regraAntecedente = z.strictObject({
   modelo_id: z.uuid(),
   // Chave = campo do destino. Valor = campo correspondente no modelo anterior.
@@ -45,11 +52,14 @@ const regraAntecedente = z.strictObject({
 const papelAtuacao = z.union([z.uuid(), z.enum(['PRESIDENCIA_CONSELHO', 'PRESIDENTE_MESA', 'SECRETARIO_MESA'])]);
 const listaPapeis = z.array(papelAtuacao).max(50).refine(v => new Set(v).size === v.length, 'Papel duplicado.');
 export const atuacaoModeloSchema = z.strictObject({
-  criar: listaPapeis, preparar: listaPapeis, assinar: listaPapeis,
+  criar: listaPapeis, preparar: listaPapeis, assinar: listaPapeis, assinar_opcional: listaPapeis.optional(),
   substituicao_assinatura: z.strictObject({ titular: z.uuid(), substituto: z.uuid() }).optional(),
 });
 export const origemVisualSchema = z.strictObject({ aplicacao_id: z.uuid(), versao_id: z.uuid(), nome: z.string().max(255).optional(), numero: z.number().int().positive().optional() });
 export const configuracaoSchema = z.object({
+  listas_comparecentes: z.array(z.strictObject({ id: z.uuid(), nome: z.string().trim().min(1).max(120) })).max(30)
+    .refine(ls => new Set(ls.map(l => l.id)).size === ls.length &&
+      new Set(['Lista geral de comparecentes', ...ls.map(l => l.nome)].map(n => n.toLocaleLowerCase('pt-BR'))).size === ls.length + 1, 'Use nomes distintos para as listas.').optional(),
   origem_visual: origemVisualSchema.optional(),
   atuacao: atuacaoModeloSchema.optional(), vinculo_reuniao: politica.optional(),
   perfil: codigo, contexto: z.enum(['ORGAO', 'ASSEMBLEIA_GERAL']),
@@ -61,9 +71,16 @@ export const configuracaoSchema = z.object({
   cargos_obrigatorios: z.array(z.uuid()).max(30),
   tipos_campos: z.record(codigo, tipoCampo).refine(v => Object.keys(v).length <= 50, 'Até 50 campos tipados.').optional(),
   antecedentes: z.array(regraAntecedente).max(30).optional(),
-  definicoes: z.record(z.uuid(), definicaoCampo.extend({ mapeamento: z.strictObject({ cadastro: z.string(), propriedade: z.string(), transformacao: z.string().nullable() }).nullable().optional() })).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
+  definicoes: z.record(z.uuid(), definicaoCampoModelo).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
   estrutura_padrao: estruturaSchema.optional(), composicao_padrao: paginaTextoSchema.optional(),
-}).strict().refine(v => !(v.estrutura_padrao && v.composicao_padrao), 'Escolha uma estrutura para o modelo.');
+}).strict().refine(v => !(v.estrutura_padrao && v.composicao_padrao), 'Escolha uma estrutura para o modelo.')
+  .refine(v => Object.entries(v.definicoes ?? {}).every(([id, d]) => {
+    const lista = v.listas_comparecentes?.find(l => l.id === id);
+    return lista ? d.manual_do_modelo && d.multiplo && d.nome === lista.nome : !(d.manual_do_modelo && d.multiplo);
+  }), 'Associe o campo múltiplo à lista de comparecentes do modelo.')
+  .refine(v => !v.antecedentes?.some(a => v.listas_comparecentes?.some(l => l.id in a.campos)),
+    'Preencha as listas de comparecentes na própria ata.')
+  .refine(v => !referenciasResolucoes(v.composicao_padrao).length, 'Registre resoluções na ata em edição.');
 const modelo = { tipo: z.enum(['ATA', 'OUTRO']), finalidade: codigo, configuracao: configuracaoSchema };
 export const modeloSchema = z.object({ ...chave, contexto_id: z.uuid(), nome, publicar: z.boolean().optional(), ...modelo }).strict();
 export const modeloVersaoSchema = z.object({ ...chave, ...revisao, nome: nome.optional(), ...modelo }).strict();
@@ -93,8 +110,10 @@ function conferirReuniao(v: Pick<z.infer<typeof dadosReuniao>, 'quorum_minimo' |
   if (v.inicio && v.fim && new Date(v.fim) < new Date(v.inicio)) ctx.addIssue({ code: 'custom', message: 'Horários inválidos.' });
 }
 export const reuniaoDadosSchema = dadosReuniao.superRefine(conferirReuniao);
+export const limparItemPauta = (descricao: string) => descricao.replace(/[\p{P}\s]+$/gu, '').trim();
+const textoItemPauta = z.string().trim().max(20000).transform(limparItemPauta).pipe(z.string().min(1, 'Descreva o item de pauta.'));
 const itensPauta = z.array(z.strictObject({
-  id: z.uuid().optional(), descricao: z.string().trim().min(1).max(20000), proponente_id: z.uuid().nullable(),
+  id: z.uuid().optional(), descricao: textoItemPauta, proponente_id: z.uuid().nullable(),
 })).min(1).max(200);
 
 const entradaReuniao = z.preprocess(valor => {
@@ -104,13 +123,22 @@ const entradaReuniao = z.preprocess(valor => {
   const agendamento = 'situacao' in valor && valor.situacao === 'AGENDADA'
     ? { participantes: [], universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, resultado: '' } : {};
   return { ...agendamento, ...valor, pauta: itens.data.map(item => item.descricao).join('\n') };
-}, dadosReuniao.extend({ itens_pauta: itensPauta.optional(), local: nome.default('') }).superRefine(conferirReuniao));
+}, dadosReuniao.extend({ itens_pauta: itensPauta.optional(), pauta: textoItemPauta, local: nome.default('') }).superRefine(conferirReuniao));
 
 export const reuniaoSchema = z.object({ ...chave, contexto_id: z.uuid(), local_id: z.uuid().optional(), local_efetivo_id: z.uuid().nullable().optional(), dados: entradaReuniao }).strict().refine(v => !!v.local_id || !!v.dados.local, 'Selecione o local da reunião.');
 export const editarReuniaoSchema = z.object({ ...chave, ...revisao, local_id: z.uuid().optional(), local_efetivo_id: z.uuid().nullable().optional(), dados: entradaReuniao }).strict().refine(v => !!v.local_id || !!v.dados.local, 'Selecione o local da reunião.');
 const arrolado = z.object({ pessoa_id: z.uuid(), papeis: z.array(codigo).min(1).max(30), cargo_id: z.uuid().nullable().default(null), cargos_ids: z.array(z.uuid()).max(30).default([]), assina: z.boolean(), obrigatorio: z.boolean(), responsavel: z.boolean(), fundamento: z.string().trim().max(1000) }).strict().refine(v => !v.obrigatorio || v.assina, 'Obrigatório deve assinar.');
 export const conteudoSchema = z.object({
+  numeracao_minuta: z.strictObject({ modo: z.enum(['SEQUENCIAL', 'MANUAL']), numero: z.number().int().positive().max(2147483647).nullable() }).optional(),
   autores_origem: z.strictObject({ preparador: z.uuid().nullable(), convocante: z.uuid().nullable() }).optional(),
+  mesa_ata: z.strictObject({ PRESIDENTE: z.uuid().nullable().optional(), SECRETARIO: z.uuid().nullable().optional() }).optional(),
+  comparecimento: z.strictObject({
+    automatico: z.boolean(),
+    listas: z.record(z.union([z.literal('geral'), z.uuid()]), z.array(z.uuid()).max(1000).refine(ids => new Set(ids).size === ids.length, 'Pessoa duplicada na mesma lista.'))
+      .refine(ls => Object.keys(ls).length <= 31 && new Set(Object.values(ls).flat()).size <= 1000, 'Limite de comparecentes excedido.'),
+    nomes: z.record(z.uuid(), nome).optional(),
+  }).optional(),
+  local_conforme_reuniao: z.literal(true).optional(),
   efetivos: rascunhoEfetivos.optional(),
   planejamento_origem: z.string().length(64).optional(),
   redator_ata: z.strictObject({ pessoa_id: z.uuid(), nome: nome.optional() }).nullable().optional(),

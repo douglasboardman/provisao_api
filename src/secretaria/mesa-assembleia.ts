@@ -39,6 +39,7 @@ export function conferirApuracoes(mesa: { votantes_confirmados: unknown } | null
 }
 
 export function aplicarMesa(conteudo: VersaoInput['conteudo'], mesa: Titulares, config: ConfiguracaoModelo) {
+  delete conteudo.mesa_ata;
   const titulares = new Map([[mesa.oficial.pessoa_id, 'PRESIDENTE'], [mesa.secretario_id, 'SECRETARIO']]);
   const fundamento = 'Titular da mesa instalada da assembleia.';
   conteudo.redator_ata = { pessoa_id: mesa.secretario_id, nome: mesa.secretario_nome };

@@ -9,7 +9,7 @@ type Regra = NonNullable<ConfiguracaoModelo['antecedentes']>[number];
 function compativel(regra: Regra, destino: ConfiguracaoModelo, origem: Pick<ConfiguracaoModelo, 'definicoes'>) {
   return Object.entries(regra.campos).every(([id, fonte]) => {
     const d = destino.definicoes?.[id], o = origem.definicoes?.[fonte];
-    return d?.origem === 'manual' && !!o && o.tipo === d.tipo && o.multiplo === d.multiplo;
+    return d?.origem === 'manual' && !d.manual_do_modelo && !!o && o.tipo === d.tipo && o.multiplo === d.multiplo;
   });
 }
 
@@ -102,7 +102,7 @@ export async function resolverOrigem(tx: Tx, base: SecretariaBaseService, a: Ato
     if (origem && (origem.tipo !== 'documento_anterior' || copia.origem.tipo !== 'documento_anterior' ||
         origem.versao_id !== copia.origem.versao_id || origem.campo_id !== copia.origem.campo_id)) throw new BadRequestException('A origem informada para o campo não corresponde ao documento selecionado.');
     if (recebido && (recebido.tipo !== copia.tipo || recebido.multiplo !== copia.multiplo)) throw new BadRequestException('Tipo de campo incompatível com a origem.');
-    if (recebido?.ajustado_manualmente) copiados[id] = { ...recebido, origem: copia.origem };
+    if (recebido?.ajustado_manualmente && copia.origem.tipo === 'documento_anterior') copiados[id] = { ...recebido, origem: copia.origem };
     else if (mesma && salvos[id]) copiados[id] = salvos[id];
   }
   return copiados;

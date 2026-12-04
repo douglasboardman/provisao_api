@@ -1,3 +1,4 @@
+import { bloquearMinuta, registrarEditor } from './sessao-editor-documento';
 import { retratosArrolados, apresentacaoArrolados } from './retratos-arrolados';
 import { Prisma } from '@prisma/client';
 import { verificarSigiloDosAnexosDaPessoa } from './sigilo-anexos';
@@ -13,6 +14,7 @@ import * as dto from './secretaria.dto';
 import { entradaResolucoes, incluirResolucoes, salvarResolucoes, validarResolucoes } from './resolucoes';
 import { resolucoesSchema } from './resolucoes.dto';
 import { ocorrencias, paginaTextoSchema, valoresPaginaSchema } from './composicao-pagina';
+import { resolverComparecimento, sincronizarPresencasDaMesa } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 import { quorumDoModelo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao } from './pendencias-tramitacao';
@@ -121,6 +123,21 @@ export class MinhaAssembleiaService {
     return { revisao: revisao + 1 };
   }
 
+  editor(c: CredencialAssembleia, aba: string, abrir: boolean) {
+    return this.acesso.db.$transaction(async tx => {
+      const g = await this.acesso.sessao(tx, c);
+      const id = g.versao.documento_id;
+      const operador = g.conta_id ?? 'mesa:' + g.id;
+      if (abrir) {
+        const d = await bloquearMinuta(tx, g.igreja_id, id);
+        if (d.estado !== 'EM_EDICAO' || d.encaminhado_em) throw new ConflictException('A redação já foi encaminhada.');
+        await registrarEditor(tx, id, operador, aba);
+      } else {
+        await tx.sessao_editor_documento.deleteMany({ where: { documento_id: id, operador, aba } });
+      }
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
   ficha(c: CredencialAssembleia) {
     return this.acesso.db.$transaction(
       async (tx) => {
@@ -154,7 +171,8 @@ export class MinhaAssembleiaService {
           revisao_reuniao: r.revisao,
           titulo: ata.assunto,
           data: dados.data,
-          local: conteudo.efetivos?.local ?? r.local_da_sessao?.nome ?? '',
+          fuso_iana: r.fuso_iana,
+          local: conteudo.efetivos?.local ?? r.local_da_sessao?.nome ?? r.local_previsto.nome,
           local_previsto: r.local_previsto.nome,
           presidente: g.mesa.presidente_nome,
           secretario: g.mesa.secretario_nome,
@@ -238,12 +256,13 @@ export class MinhaAssembleiaService {
   private async resolverCampos(tx: Tx, s: Awaited<ReturnType<typeof this.carregar>>, rs: z.infer<typeof resolucoesSchema>) {
     const { ata, conteudo, config, doc, g } = s;
     const contexto = await tx.contexto_secretaria.findFirstOrThrow({ where: { id: g.contexto_id, igreja_id: g.igreja_id },
-      select: { id: true, orgao_id: true, nome: true, sigla: true, orgao: { select: { nome: true, sigla: true } } } });
+      select: { id: true, orgao_id: true, nome: true, sigla: true, orgao: { select: { id: true, tipo: true, nome: true, sigla: true } } } });
     const versao: dto.VersaoInput = {
       modelo_versao_id: ata.modelo_versao_id!, reuniao_id: s.r.id, motivador_id: ata.motivador_id,
       assunto: ata.assunto, data_documento: ata.data_documento.toISOString().slice(0, 10), resolucoes: rs, conteudo,
     };
     const copiados = Object.fromEntries(Object.entries(conteudo.valores ?? {}).filter(([, campo]) => campo.origem.tipo === 'documento_anterior'));
+    await resolverComparecimento(tx, s.r, contexto.orgao, dto.reuniaoDadosSchema.parse(s.r.dados), config, conteudo);
     const campos = await prepararCampos(tx, g.igreja_id, config, versao, { reuniao: s.r, livro: ata.livro ?? undefined,
       contexto: { id: contexto.id, nome: contexto.orgao?.nome ?? contexto.nome, sigla: contexto.orgao?.sigla ?? contexto.sigla },
       previsto: false, preparador: conteudo.autores_origem?.preparador, convocante: conteudo.autores_origem?.convocante }, copiados, doc.numero);
@@ -477,6 +496,7 @@ export class MinhaAssembleiaService {
       await tx.reuniao.update({ where: { id: s.r.id }, data: { dados: json(novos), revisao: { increment: 1 } } });
       await this.cadastros.participantes(tx, g, s.r, novos);
       s.r = await this.cadastros.carregarReuniao(tx, g.igreja_id, g.reuniao_id);
+      sincronizarPresencasDaMesa(conteudo.comparecimento, s.r.participantes);
       await this.atualizarCampos(tx, s, rs);
       return this.auditar(tx, g, 'PRESENCAS', v.revisao);
     });
@@ -530,12 +550,13 @@ export class MinhaAssembleiaService {
       if (v.presentes < votos.presentes) throw new BadRequestException('O total da lista precisa incluir os participantes registrados como presentes.');
       conteudo.efetivos={inicio:dados.inicio ?? undefined,fim:v.fim,local:v.local,presentes:v.presentes,
         universo:dados.universo_informado,habilitados_presentes:votos.votantes_presentes?.length ?? votos.presentes};
+      const contexto = await tx.contexto_secretaria.findUniqueOrThrow({ where: { id: g.contexto_id }, include: { orgao: true } });
+      await resolverComparecimento(tx, s.r, contexto.orgao, dados, config, conteudo);
       const encerrada = dto.validar(dto.reuniaoDadosSchema,dadosConsolidadosAta(dados,conteudo));
       const registrado = s.r.local_efetivo_retrato as { descritivo: string } | null;
       await tx.reuniao.update({ where: { id: s.r.id }, data: { dados: json(encerrada), revisao: { increment: 1 },
         ...(registrado && registrado.descritivo !== v.local && { local_efetivo_id: null, local_efetivo_retrato: Prisma.DbNull }) } });
       s.r = await this.cadastros.carregarReuniao(tx, g.igreja_id, g.reuniao_id);
-      const contexto = await tx.contexto_secretaria.findUniqueOrThrow({ where: { id: g.contexto_id } });
       if (!doc.numero && ata.livro) await numerarAta(tx, doc, { conteudo }, ata.livro, contexto.nome, ata.livro.id);
       if (!doc.numero) {
         const ano = ata.data_documento.getUTCFullYear(),
@@ -554,6 +575,11 @@ export class MinhaAssembleiaService {
         ...pendenciasAssinaturasReuniao(config.assinaturas_reuniao, s.r.participantes, conteudo),
       ];
       if (pendencias.length) throw new BadRequestException(pendencias[0].mensagem);
+      await this.cadastros.base.atuacao.conferirAssinaturas(tx, contexto, config.atuacao, {
+        data_documento: ata.data_documento.toISOString().slice(0, 10),
+        reuniao_id: s.r.id,
+        conteudo,
+      }, config, { ata: true });
       for (const arrolado of ata.arrolados) {
         const retrato = retratos.get(arrolado.pessoa_id);
         if (!retrato) throw new ConflictException('Confira os arrolados da ata antes da leitura.');

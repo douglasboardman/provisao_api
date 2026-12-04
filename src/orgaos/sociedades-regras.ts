@@ -32,6 +32,17 @@ export function cabeNaFaixa(regra: RegrasSociedade, nascimento: Date, dia: strin
     (regra.idade_maxima === null || dia < faixaCivil(nascimento, regra.idade_maxima + 1));
 }
 
+export function votoNaSociedade(regra: RegrasSociedade, tipo: string | null, dia: string,
+  membro: { categoria_participacao: string | null; pessoa: { data_nascimento: Date; sexo: string } }, membroLocal: boolean) {
+  if (!cabeNaFaixa(regra, membro.pessoa.data_nascimento, dia) || (regra.sexo && regra.sexo !== membro.pessoa.sexo)) return false;
+  switch (membro.categoria_participacao) {
+    case 'LOCAL': return membroLocal;
+    case 'ESCOLA_DOMINICAL': return regra.escola_dominical;
+    case 'AUTORIZACAO_CONSELHO': return tipo === 'SAF';
+    default: return false;
+  }
+}
+
 export function cargosSociedade(sigla: Sigla, regra: RegrasSociedade) {
   const cargos = ['PRESIDENTE', 'SECRETARIO', 'TESOUREIRO'];
   if (!regra.diretoria_reduzida) {

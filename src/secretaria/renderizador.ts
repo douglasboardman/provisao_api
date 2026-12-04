@@ -1,6 +1,6 @@
-import { paragrafos } from './composicao-pagina';
-import { paginarNotas, estiloParteNota, type FolhaNotas } from './paginar-notas';
-import { htmlResolucoes, htmlSignatarios, htmlTermo } from './complementos-leitura';
+import { notasParaImpressao, paragrafos } from './composicao-pagina';
+import { paginarNotas, estiloParteNota, estiloNotaOrdenada, linhaNotas, type FolhaNotas, type NotasPaginacao } from './paginar-notas';
+import { htmlResolucoes, htmlSignatarios, htmlTermo, textosResolucoesNoCorpo } from './complementos-leitura';
 import { imprimirComposicao } from './imprimir-composicao';
 import { regiaoHtml } from './pagina-html';
 import type { ComposicaoPagina } from './composicao-pagina';
@@ -53,13 +53,32 @@ function rodapeImpressao(f: FonteRenderizacao, paginado: boolean) {
       </div>`;
 }
 
-export function htmlDocumento(f: FonteRenderizacao, previaNaTela = false): string {
+export class LimiteExpansaoDocumento extends Error {
+  constructor() {
+    super('Limite de expansão dos campos excedido. Reduza o texto dos campos ou as repetições no documento e nas notas de rodapé.');
+  }
+}
+
+export function comporImpressao(f: FonteRenderizacao, previaNaTela = false) {
   let tamanhoTexto = 0;
+  const contar = (n: number) => {
+    tamanhoTexto += n;
+    if (tamanhoTexto > 500000) throw new LimiteExpansaoDocumento();
+  };
+  const p = f.conteudo.composicao;
+  const notas = p && notasParaImpressao(p, f.conteudo.valores, contar);
+  return { html: comporHtml(f, previaNaTela, contar), notas };
+}
+
+export function htmlDocumento(f: FonteRenderizacao, previaNaTela = false): string {
+  return comporImpressao(f, previaNaTela).html;
+}
+
+function comporHtml(f: FonteRenderizacao, previaNaTela: boolean, contar: (n: number) => void): string {
   const plano = (s: string) => {
     const resolvido = s.replace(/\{\{([A-Z][A-Z0-9_]{0,79})\}\}/g, (original, chave: string) => {
       const valor = campoFormatado(f, chave, original);
-      tamanhoTexto += valor.length;
-      if (tamanhoTexto > 500000) throw new Error('Limite de expansão dos campos excedido.');
+      contar(valor.length);
       return valor;
     });
     return escape(resolvido).replace(/\n/g, '<br>');
@@ -113,24 +132,24 @@ export function htmlDocumento(f: FonteRenderizacao, previaNaTela = false): strin
   const dadosTermo = htmlTermo(f.livro?.natureza, f.conteudo.campos);
   const pagina = f.conteudo.composicao;
   if (pagina) {
+    const resolucoes = textosResolucoesNoCorpo(f.resolucoes);
     const c = pagina.pagina;
     const m = c.margens_cm;
     const resolver = (chave: string, original: string) => {
       const valor = campoFormatado(f, chave, original);
-      tamanhoTexto += valor.length;
-      if (tamanhoTexto > 500000) throw new Error('Limite de expansão dos campos excedido.');
+      contar(valor.length);
       return valor;
     };
     const numerosNotas = new Map<string, number>();
+    const ordemNotas = new Map(pagina.ordem_notas?.map((id, i) => [id, i + 1]));
     for (const b of paragrafos(pagina.corpo)) {
-      for (const t of b.trechos) if (t.tipo === 'referencia_nota') numerosNotas.set(t.nota_id, numerosNotas.size + 1);
+      for (const t of b.trechos) if (t.tipo === 'referencia_nota') {
+        numerosNotas.set(t.nota_id, ordemNotas.get(t.nota_id) ?? numerosNotas.size + 1);
+      }
     }
-    const regiao = (nome: 'cabecalho' | 'corpo' | 'rodape') => regiaoHtml(pagina[nome], resolver, escape, f.conteudo.valores, n => {
-      tamanhoTexto += n;
-      if (tamanhoTexto > 500000) throw new Error('Limite de expansão dos campos excedido.');
-    }, numerosNotas, b => blocos([b.tipo === 'imagem' ? { ...b, tipo: 'IMAGEM' } : { tipo: b.tipo === 'assinaturas' ? 'ASSINATURAS' : 'QUEBRA' }] ), i => {
+    const regiao = (nome: 'cabecalho' | 'corpo' | 'rodape') => regiaoHtml(pagina[nome], resolver, escape, f.conteudo.valores, contar, numerosNotas, b => blocos([b.tipo === 'imagem' ? { ...b, tipo: 'IMAGEM' } : { tipo: b.tipo === 'assinaturas' ? 'ASSINATURAS' : 'QUEBRA' }] ), i => {
       return '<span data-ocorrencia="' + escape(i.ocorrencia_id) + '"></span>';
-    }, pagina.versao_formato === 2) || (numerosNotas.size && nome !== 'corpo' ? '<p><br></p>' : '');
+    }, pagina.versao_formato === 2, resolucoes) || (numerosNotas.size && nome !== 'corpo' ? '<p><br></p>' : '');
     const espaco = (nome: 'cabecalho' | 'corpo' | 'rodape') => {
       const e = c.espacamento_cm[nome];
       return e.superior + 'cm 0 ' + e.inferior + 'cm';
@@ -224,7 +243,7 @@ async function fontesDocumento(composicao?: ComposicaoPagina) {
   return css.join('');
 }
 
-async function imprimirHtml(documento: string, opcoes: Parameters<import('playwright').Page['pdf']>[0], composicao?: ComposicaoPagina, arquivos: Record<string,string> = {}) {
+async function imprimirHtml(documento: string, opcoes: Parameters<import('playwright').Page['pdf']>[0], composicao?: ComposicaoPagina, arquivos: Record<string,string> = {}, notas?: NotasPaginacao) {
   const pagina = composicao?.pagina;
   const html = documento.replace('<style>', '<style>' + await fontesDocumento(composicao));
   const bytesImagens = composicao?.versao_formato === 2 ? Object.values(arquivos).reduce((total, uri) => total + Buffer.byteLength(uri), 0) : 0;
@@ -242,7 +261,7 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
     if (await page.evaluate(() => Array.from(document.images).some(img => !img.naturalWidth))) throw new Error('Não foi possível decodificar uma das imagens.');
     if (pagina) {
       await page.emulateMedia({ media: 'print' });
-      if (composicao?.versao_formato === 2) return await comPrazo(imprimirComposicao(page, composicao, arquivos, imprimirComLimite), 60000);
+      if (composicao?.versao_formato === 2) return await comPrazo(imprimirComposicao(page, composicao, arquivos, imprimirComLimite, notas), 60000);
       const alturas = await page.evaluate(async () => {
         await document.fonts.ready;
         return ['header', 'footer'].map(tag => document.querySelector(tag)!.getBoundingClientRect().height);
@@ -254,7 +273,7 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
       }
       if (Object.keys(composicao!.notas).length) {
         const altura = (29.7 - m.superior - m.inferior) * 96 / 2.54 - topo - base;
-        return await imprimirComNotas(page, composicao!, altura);
+        return await imprimirComNotas(page, composicao!, altura, notas ?? composicao!.notas);
       }
       // Chromium recorta regiões fixas posicionadas nas margens de uma página
       // fragmentada. Imprimir as regiões uma vez e aplicá-las sobre cada folha
@@ -281,7 +300,8 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
   } finally { await browser.close(); }
 }
 
-async function imprimirComNotas(page: import('playwright').Page, comp: ComposicaoPagina, altura: number) {
+async function imprimirComNotas(page: import('playwright').Page, comp: ComposicaoPagina, altura: number, notas: NotasPaginacao) {
+  const estiloNota = comp.ordem_notas ? estiloNotaOrdenada : estiloParteNota;
   await page.evaluate(estilo => {
     const css = document.createElement('style');
     css.textContent = '@page{size:A4;margin:0} main{display:flow-root} sup[data-nota]::before{content:"\u2060"} sup[data-nota]{font-size:.72em;line-height:0;vertical-align:baseline;position:relative;top:-.45em}';
@@ -293,10 +313,10 @@ async function imprimirComNotas(page: import('playwright').Page, comp: Composica
     medidor.id = 'medidor-notas';
     medidor.style.cssText = estilo + ';position:absolute;visibility:hidden;width:' + getComputedStyle(main).width;
     document.body.append(medidor);
-  }, estiloParteNota);
-  const entrada = { corpo: 'main', medidor: '#medidor-notas', altura, notas: comp.notas };
+  }, estiloNota);
+  const entrada = { corpo: 'main', medidor: '#medidor-notas', altura, notas };
   const folhas = await page.evaluate<FolhaNotas[], typeof entrada>(paginarNotas, entrada);
-  await page.evaluate(({ folhas, config, estilo }) => {
+  await page.evaluate(({ folhas, config, estilo, linha, ordenada }) => {
     const main = document.querySelector('main')!;
     const topo = main.getBoundingClientRect().top;
     const blocos = Array.from(main.children, el => ({ el, y: el.getBoundingClientRect().top - topo, base: el.getBoundingClientRect().bottom - topo }));
@@ -325,6 +345,7 @@ async function imprimirComNotas(page: import('playwright').Page, comp: Composica
       for (const parte of f.notas) {
         const p = document.createElement('p');
         p.style.cssText = estilo;
+        if (ordenada && !notas.childElementCount) p.style.borderImage = linha;
         p.textContent = parte.legenda + parte.texto;
         notas.append(p);
       }
@@ -338,7 +359,7 @@ async function imprimirComNotas(page: import('playwright').Page, comp: Composica
     }
     document.body.replaceChildren(paginas);
     (document.body.lastElementChild as HTMLElement).style.breakAfter = 'auto';
-  }, { folhas, config: comp.pagina, estilo: estiloParteNota });
+  }, { folhas, config: comp.pagina, estilo: estiloNota, linha: linhaNotas, ordenada: !!comp.ordem_notas });
   return imprimirComLimite(page, { preferCSSPageSize: true });
 }
 
@@ -375,9 +396,10 @@ export async function gerarPdf(fonte: FonteRenderizacao): Promise<Buffer> {
   const marca = f.finalidade === 'RECONSTRUCAO' ? 'RECONSTRUÇÃO DOCUMENTAL' : 'RASCUNHO';
   const header = f.finalidade === 'MATRIZ_APROVADA' ? '<span></span>' :
     `<div style="width:100%;text-align:center;color:#666;font:10px sans-serif">${marca}</div>`;
-  let pdf = await imprimirHtml(htmlDocumento(f), f.conteudo.composicao ? { preferCSSPageSize: true } : {
+  const { html, notas } = comporImpressao(f);
+  let pdf = await imprimirHtml(html, f.conteudo.composicao ? { preferCSSPageSize: true } : {
     displayHeaderFooter: true, headerTemplate: header, footerTemplate: rodapeImpressao(f, true), margin,
-  }, f.conteudo.composicao, f.imagens);
+  }, f.conteudo.composicao, f.imagens, notas);
   if (pdf.length > 10 * 1024 * 1024) throw new Error('PDF excede o limite.');
   if (f.finalidade === 'RECONSTRUCAO') {
     const copia = await PDFDocument.load(pdf);

@@ -31,8 +31,9 @@ const teor = z.string().trim().min(1).max(20000).nullable().default(null);
 const resolucaoSchema = z
   .object({
     item_pauta_id: z.uuid().nullable().optional(),
+    referencia_texto_id: z.uuid().transform(id => id.toLowerCase()).optional(),
     ordem: z.number().int().min(1).max(1000000),
-    assunto: z.string().trim().min(1).max(255),
+    assunto: z.string().trim().max(255).default(''),
     texto_proposta: teor,
     texto_deliberado: teor,
     resultado: z.enum(resolucao_resultado),
@@ -47,12 +48,10 @@ const resolucaoSchema = z
   .superRefine((r, ctx) => {
     const erro = (campo: keyof typeof r, message: string) => ctx.addIssue({ code: 'custom', path: [campo], message });
     const aprovada = r.resultado === 'APROVADA' || r.resultado === 'APROVADA_COM_ALTERACOES';
+    if (!r.assunto && !r.item_pauta_id) erro('assunto', 'Informe o assunto ou selecione um item de pauta.');
     if (!r.texto_proposta && !r.texto_deliberado)
-      erro('texto_proposta', 'Registre o texto da proposta ou da deliberação.');
+      erro('texto_deliberado', 'Informe o texto deliberado.');
     if (aprovada && !r.texto_deliberado) erro('texto_deliberado', 'Resultado aprovado exige texto deliberado.');
-    if (r.resultado === 'APROVADA_COM_ALTERACOES' && (!r.texto_proposta || r.texto_proposta === r.texto_deliberado)) {
-      erro('texto_proposta', 'Preserve o texto original e a redação final alterada.');
-    }
     if (!aprovada && r.eficaz) erro('eficaz', 'Somente resolução aprovada pode ter eficácia.');
     if (!r.eficaz && r.data_efeito) erro('data_efeito', 'Data de efeito exige eficácia registrada.');
     if (r.votacao_secreta && r.dissidentes_pessoas_ids.length)

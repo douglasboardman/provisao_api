@@ -73,6 +73,8 @@ export class SecretariaBaseService {
           if (operacao === 'LIVRO_CRIAR') await this.preparar(tx, ator, livro.contexto_id);
           else await this.competente(tx, ator, livro.contexto_id, 'pode_aprovar');
         }
+        if (['APROVAR-LEITURA', 'COLETAR-ATA', 'RETOMAR-ATA'].includes(operacao))
+          await this.autorizarRedacaoAta(tx, ator, await this.documento(tx, ator, alvo!));
         if (operacao.includes('DOCUMENTO') || ['ENCAMINHAR', 'APROVAR', 'CANCELAR', 'ANULAR', 'DELIBERAR_ATA'].includes(operacao)) {
           const resultado = anterior.resultado as Record<string, unknown>;
           const documentoId = ['CRIAR_DOCUMENTO', 'CRIAR_DOCUMENTO_LEGADO'].includes(operacao) ? resultado.id : alvo;
@@ -89,6 +91,12 @@ export class SecretariaBaseService {
                 throw new ForbiddenException('A redação desta sessão está sob a mesa.');
             }
             await this.autorizarModelo(tx, ator, documento.contexto_id, modelo.configuracao, acao, operacao !== 'CRIAR_DOCUMENTO');
+          }
+          else if (['CONVIDAR_SIGNATARIO_DOCUMENTO', 'REVOGAR_CONVITE_DOCUMENTO', 'CRIAR_VIA_DOCUMENTO', 'CONFERIR_SCAN_DOCUMENTO', 'REPETIR_EXPEDICAO_DOCUMENTO'].includes(operacao)) {
+            const versao = 'versao_id' in dados && documento.versoes.find(v => v.id === dados.versao_id);
+            const coleta = versao && await tx.expedicao_documento.findUnique({ where: { versao_id: versao.id }, select: { operador_id: true } });
+            if (!versao || !coleta || !await this.autorDaColeta(tx, ator, documento, versao, coleta.operador_id))
+              await this.competente(tx, ator, documento.contexto_id, 'pode_aprovar');
           }
           else await this.competente(tx, ator, documento.contexto_id, operacao === 'DELIBERAR_ATA' ? 'pode_deliberar' : 'pode_aprovar');
         }
@@ -243,6 +251,22 @@ export class SecretariaBaseService {
     await this.atuacao.exigir(tx, c, u.pessoa_id, regra, acao);
   }
 
+  async autorizarRedacaoAta(tx: Tx, ator: AtorSecretaria, d: Awaited<ReturnType<SecretariaBaseService['documento']>>) {
+    const v = d.versoes.find(v => v.numero === d.versao_atual);
+    if (d.tipo !== 'ATA' || !v?.modelo || !v.reuniao_id) throw new BadRequestException('Operação disponível para atas de reunião.');
+    if (ator.perfil === 'COMUM' && await mesaVigente(tx, { id: v.reuniao_id, igreja_id: d.igreja_id, contexto_id: d.contexto_id }))
+      throw new ForbiddenException('A redação desta sessão está sob a mesa.');
+    await this.autorizarModelo(tx, ator, d.contexto_id, v.modelo.configuracao, 'editar', true);
+  }
+
+  async autorDaColeta(tx: Tx, ator: AtorSecretaria, d: Awaited<ReturnType<SecretariaBaseService['documento']>>,
+    versao: { fonte_congelada: Prisma.JsonValue }, operador: string) {
+    const fonte = versao.fonte_congelada;
+    if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte) || !fonte.encaminhamento_assinaturas || operador !== ator.sub) return false;
+    try { await this.autorizarRedacaoAta(tx, ator, d); return true; }
+    catch (erro) { if (erro instanceof ForbiddenException) return false; throw erro; }
+  }
+
   async competente(tx: Tx, ator: AtorSecretaria, contexto: string, acao: 'pode_aprovar' | 'pode_deliberar' | 'pode_consultar_restritos' | 'pode_instalar_mesa') {
     const u = await this.operador(tx, ator);
     if (acao === 'pode_consultar_restritos') await this.contexto(tx, ator, contexto);
@@ -252,8 +276,11 @@ export class SecretariaBaseService {
   }
 
   async documento(tx: Tx, ator: AtorSecretaria, id: string, consultaAmpliada = false) {
-    const d = await tx.documento.findFirst({ where: { id, igreja_id: ator.igreja_id }, include: { versoes: { orderBy: { numero: 'asc' }, include: { livro: { select: { perfil: true } }, modelo: true, arrolados: true, resolucoes: incluirResolucoes, anexos: { include: { arquivo: { select: { sha256: true, tamanho: true } } } }, deliberacoes: { orderBy: { criado_em: 'asc' }, include: { mesa: { select: { ordem: true, presidente_nome: true, secretario_nome: true } } } } } } } });
+    const d = await tx.documento.findFirst({ where: { id, igreja_id: ator.igreja_id, excluido_em: null }, include: { versoes: { orderBy: { numero: 'asc' }, include: { livro: { select: { perfil: true } }, modelo: true, arrolados: true, resolucoes: incluirResolucoes, anexos: { include: { arquivo: { select: { sha256: true, tamanho: true } } } }, deliberacoes: { orderBy: { criado_em: 'asc' }, include: { mesa: { select: { ordem: true, presidente_nome: true, secretario_nome: true } } } } } } } });
     if (!d) throw new NotFoundException('Documento não encontrado nesta igreja.');
+    // Durante a tramitação a conferência e a matriz usam o número reservado.
+    // A coluna oficial só é preenchida na transação de expedição.
+    d.numero ??= d.numero_provisorio;
     if (consultaAmpliada && !d.restrito && estadosConsultaDocumental.some(estado => estado === d.estado)) {
       const { somenteConsultaDocumental } = await this.contextoDeAtas(tx, ator, d.contexto_id, true);
       if (somenteConsultaDocumental) {

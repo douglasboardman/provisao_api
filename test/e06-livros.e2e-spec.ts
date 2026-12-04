@@ -232,7 +232,7 @@ integration('E06: livros e paginação no PostgreSQL', () => {
   const detalheDoc = async (id: string) => (await get('documentos/' + id).expect(200)).body;
   const acao = (acao: string, revisao: number) =>
     post(`livros/${livro}/acoes/${acao}`, 'gestor').send({ ...cmd(revisao), motivo: 'Fundamento registrado em ata' });
-  const conferir = async (id: string, revisao: number, acao: 'deliberar' | 'aprovar') =>
+  const conferir = async (id: string, revisao: number, acao: 'deliberar' | 'aprovar' | 'aprovar-leitura' | 'coletar-ata') =>
     (await post(`documentos/${id}/conferencia`, 'gestor').send({ revisao, acao }).expect(201)).body.conferencia;
   async function preparar(entrada: ReturnType<typeof entradaDoc>) {
     const id = (await post('documentos').send(entrada).expect(201)).body.id as string;
@@ -530,4 +530,24 @@ integration('E06: livros e paginação no PostgreSQL', () => {
     await get(`livros/${id}/arquivos/historico`, 'gestor').expect(200);
     await get(`livros/${id}/arquivos/historico`).expect(404);
   });
+  it('reabre ata de livro com o mesmo número manual e consolida a reserva após a coleta', async () => {
+    const volume = await prisma.livro_atas.findFirstOrThrow({ where: { igreja_id: igreja, contexto_id: contexto, numero: 2 } });
+    const entrada = entradaDoc(ata, volume.id);
+    Object.assign(entrada.versao.conteudo, { numeracao_minuta: { modo: 'MANUAL', numero: 91 } });
+    const { id } = (await post('documentos').send(entrada).expect(201)).body;
+    const where = { documento_id: id };
+    const leitura = async (revisao: number) => post(`documentos/${id}/aprovar-leitura`, 'gestor')
+      .send({ ...cmd(revisao), conferencia: await conferir(id, revisao, 'aprovar-leitura') }).expect(201);
+    await leitura(1);
+    await post(`documentos/${id}/retomar-ata`, 'gestor').send({ idempotencia: randomUUID(), revisao: 2 }).expect(201);
+    await leitura(3);
+    expect(await prisma.reserva_ata_livro.count({ where })).toBe(0);
+    await medir({ id, revisao: 4 });
+    await post(`documentos/${id}/coletar-ata`, 'gestor').send({ ...cmd(4),
+      conferencia: await conferir(id, 4, 'coletar-ata'), modalidade: 'FISICA' }).expect(201);
+    expect(await prisma.reserva_ata_livro.findFirstOrThrow({ where })).toMatchObject({ numero: 91, livro_id: volume.id });
+    await expedirFisicamente(id);
+    expect(await prisma.documento.findUniqueOrThrow({ where: { id } })).toMatchObject({ numero: 91, numero_provisorio: null });
+  });
+
 });

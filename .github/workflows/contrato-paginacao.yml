@@ -1,0 +1,38 @@
+name: Compatibilidade da paginação
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      revisao_compativel:
+        description: Revisão do repositório complementar
+        default: main
+        type: string
+permissions:
+  contents: read
+jobs:
+  paginacao:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: provisao_api
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: douglasboardman/provisao_frontend
+          path: provisao_frontend
+          ref: ${{ inputs.revisao_compativel || 'main' }}
+          token: ${{ secrets.PROVISAO_CI_LEITURA || github.token }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: provisao_api/package-lock.json
+      - run: npm ci
+        working-directory: provisao_api
+      - run: npx playwright install --with-deps chromium
+        working-directory: provisao_api
+      - run: npm run test:contrato-paginacao
+        working-directory: provisao_api

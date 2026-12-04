@@ -614,7 +614,16 @@ integration('E07: assinatura e expedição por versão', () => {
     await app.get(ExpedicaoWorkerService).executarUm();
     expect(await status(d.id)).toBe('EXPEDIDO');
     expect((await arquivo(d.id, d.base.versao_id, 'scan').expect(200)).body).toEqual(scan);
+    const expedicao = await prisma.expedicao_documento.findFirstOrThrow({ where: { versao_id: d.base.versao_id } });
+    const entregas = (artefato: string) => prisma.logs_atividades.count({ where: {
+      registro_id: expedicao.arquivo_final_id!, tabela_afetada: 'anexo_documento_consulta', acao: 'DOWNLOAD',
+      dados_novos: { path: ['artefato'], equals: artefato },
+    } });
+    await arquivo(d.id, d.base.versao_id, 'manifesto').expect(200);
+    expect(await entregas('manifesto')).toBe(1);
+    expect(await entregas('final')).toBe(0);
     const pdf = (await arquivo(d.id, d.base.versao_id, 'final').expect(200)).body;
+    expect(await entregas('final')).toBe(1);
     const paginas = pdfTexto(pdf).split('\f').slice(0, -1);
     expect(paginas.slice(0, -1)).toEqual(pdfTexto(scan).split('\f').slice(0, -1));
     expect(paginas.at(-1)).toContain('Comprovante de conferência física');

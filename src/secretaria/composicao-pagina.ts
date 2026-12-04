@@ -13,13 +13,18 @@ const estilo = {
 const campoId = z.uuid();
 const notaId = z.uuid();
 const campo = z.strictObject({
-  tipo: z.literal('campo'), campo_id: campoId,
-  apresentacao: z.enum(['individual', 'em_linha', 'lista_marcadores', 'lista_numerada']), indice: z.number().int().min(0).max(999).optional(), ...estilo,
+  tipo: z.literal('campo'), campo_id: campoId, preenchimento_manual: z.literal(true).optional(),
+  apresentacao: z.enum(['individual', 'em_linha', 'em_linha_numerada', 'lista_marcadores', 'lista_numerada']), indice: z.number().int().min(0).max(999).optional(), ...estilo,
 });
-const referencia = z.strictObject({ tipo: z.literal('referencia_nota'), nota_id: notaId });
+const referencia = z.strictObject({ tipo: z.literal('referencia_nota'), nota_id: notaId, campo_ancora_id: campoId.optional() });
+const trechoTexto = z.strictObject({ tipo: z.literal('texto'), texto: z.string().max(20000), ...estilo });
+const nota = z.strictObject({
+  texto: z.string().trim().max(20000),
+  trechos: z.array(z.discriminatedUnion('tipo', [trechoTexto, campo])).min(1).max(1000).optional(),
+}).refine(n => n.trechos ? n.trechos.some(t => t.tipo === 'campo' || t.texto.trim()) : !!n.texto, 'Informe o texto da nota.');
 const trecho = z.discriminatedUnion('tipo', [
-  z.strictObject({ tipo: z.literal('texto'), texto: z.string().max(20000), ...estilo }),
-  campo, referencia,
+  trechoTexto,
+  campo, referencia, z.strictObject({ tipo: z.literal('referencia_resolucao'), referencia_id: z.uuid().transform(id => id.toLowerCase()), ...estilo }),
 ]);
 const paragrafo = z.strictObject({
   tipo: z.literal('paragrafo'), alinhamento,
@@ -41,7 +46,7 @@ function blocosComParagrafos<P extends typeof paragrafo | typeof paragrafoComIma
 
 const bloco = z.discriminatedUnion('tipo', [
   ...blocosComParagrafos(paragrafo),
-  z.strictObject({ tipo: z.literal('campo'), campo_id: campoId, apresentacao: z.enum(['lista_marcadores', 'lista_numerada']) }),
+  z.strictObject({ tipo: z.literal('campo'), campo_id: campoId, preenchimento_manual: z.literal(true).optional(), apresentacao: z.enum(['lista_marcadores', 'lista_numerada']) }),
 ]);
 
 const composicaoBase = z.strictObject({
@@ -53,7 +58,8 @@ const composicaoBase = z.strictObject({
   }),
   cabecalho: z.array(bloco).max(30), corpo: z.array(bloco).max(200), rodape: z.array(bloco).max(30),
   notas_ativas: z.boolean().optional(),
-  notas: z.record(notaId, z.strictObject({ texto: z.string().trim().min(1).max(20000) })),
+  ordem_notas: z.array(notaId).optional(),
+  notas: z.record(notaId, nota),
 });
 
 // A ocorrência vive no trecho de texto que a ancora. Reordenar o parágrafo leva a imagem junto.
@@ -88,11 +94,16 @@ function validarComposicao(valor: z.infer<typeof composicaoBase> | z.infer<typeo
   if (JSON.stringify(valor).length > 200000) erro('Composição excede 200000 caracteres.');
 
   const usadas = new Set<string>();
+  const resolucoes = new Set<string>();
   const imagens = new Set<string>();
   for (const regiao of ['cabecalho', 'corpo', 'rodape'] as const) {
     for (const b of valor[regiao]) {
       const paragrafos = b.tipo === 'paragrafo' ? [b] : b.tipo === 'lista' ? b.itens.flat() : b.tipo === 'tabela' ? b.linhas.flat(2) : [];
       for (const p of paragrafos) for (const t of p.trechos) {
+        if (t.tipo === 'referencia_resolucao') {
+          if (regiao !== 'corpo' || resolucoes.has(t.referencia_id)) erro('Cada resolução pode ter uma única referência no corpo da ata.');
+          resolucoes.add(t.referencia_id);
+        }
         if (t.tipo === 'imagem') {
           if (imagens.has(t.ocorrencia_id)) erro('Cada ocorrência de imagem deve ter identidade própria.');
           imagens.add(t.ocorrencia_id);
@@ -104,7 +115,11 @@ function validarComposicao(valor: z.infer<typeof composicaoBase> | z.infer<typeo
       }
     }
   }
-  if (Object.keys(valor.notas).some(id => !usadas.has(id))) erro('Nota sem referência no corpo.');
+  const ids = Object.keys(valor.notas);
+  if (valor.ordem_notas) {
+    if (valor.ordem_notas.length !== ids.length || new Set(valor.ordem_notas).size !== ids.length ||
+      valor.ordem_notas.some(id => !valor.notas[id])) erro('A ordem deve incluir cada nota uma única vez.');
+  } else if (ids.some(id => !usadas.has(id) || valor.notas[id].trechos)) erro('Nota sem referência no corpo ou sem ordem registrada.');
 }
 
 // O leitor aceita as duas gerações. O discriminador mantém o contrato v1 estrito.
@@ -115,6 +130,12 @@ export type ComposicaoPaginaV2 = z.infer<typeof composicaoPaginaV2Schema>;
 export type ImagemPaginaV2 = z.infer<typeof imagemPaginaV2Schema>;
 
 export type ComposicaoPagina = z.infer<typeof leituraComposicaoSchema>;
+
+export function notasSemAtribuicao(p?: ComposicaoPagina) {
+  if (!p?.ordem_notas?.length) return [];
+  const usadas = new Set(paragrafos(p.corpo).flatMap(b => b.trechos.flatMap(t => t.tipo === 'referencia_nota' ? [t.nota_id] : [])));
+  return p.ordem_notas.flatMap((id, i) => usadas.has(id) ? [] : [i + 1]);
+}
 
 const origem = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('manual') }),
@@ -138,6 +159,13 @@ export const valoresPaginaSchema = z.record(campoId, z.union([
   valorTipado('numero', z.number()),
   valorTipado('data', z.iso.date()),
   valorTipado('sim_nao', z.boolean()),
+  valorTipado('horario', z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/)),
+  z.strictObject({
+    tipo: z.enum(['pessoa_presente', 'pessoa']), multiplo: z.literal(false),
+    origem: z.union([origem.options[0].extend({ pessoa_id: z.uuid().optional() }), origem.options[2]]),
+    valor: z.string().max(20000).nullable(), ajustado_manualmente: z.boolean(),
+  }).refine(v => v.origem.tipo === 'documento_anterior' || (v.valor === null) === (v.origem.pessoa_id === undefined),
+    'Informe a pessoa selecionada.'),
 ])).refine(v => Object.keys(v).length <= 100 && JSON.stringify(v).length <= 800000 &&
   JSON.stringify(Object.fromEntries(Object.entries(v).filter(([,c]) => c.origem.tipo !== 'sistema' || c.origem.chave !== 'deliberacoes_reuniao'))).length <= 200000,
   'Os valores dos campos excedem o limite permitido.');
@@ -151,6 +179,10 @@ export function paragrafos(blocos: ComposicaoPagina['corpo'][number][]) {
   return blocos.flatMap<z.infer<typeof paragrafoComImagem>>(b => b.tipo === 'paragrafo' ? [b] : b.tipo === 'lista' ? b.itens.flat() : b.tipo === 'tabela' ? b.linhas.flat(2) : []);
 }
 
+export function referenciasResolucoes(p?: ComposicaoPagina) {
+  return paragrafos(p?.corpo ?? []).flatMap(b => b.trechos.flatMap(t => t.tipo === 'referencia_resolucao' ? [t.referencia_id] : []));
+}
+
 export function textosPagina(p?: ComposicaoPagina) {
   return p ? paragrafos([...p.cabecalho, ...p.corpo, ...p.rodape]).map(b =>
     b.trechos.map(t => t.tipo === 'texto' ? t.texto : '').join('')) : [];
@@ -159,7 +191,30 @@ export function textosPagina(p?: ComposicaoPagina) {
 export type ValoresPagina = z.infer<typeof valoresPaginaSchema>;
 export type Ocorrencia = z.infer<typeof campo>;
 export function ocorrencias(p?: ComposicaoPagina): Ocorrencia[] {
-  return p ? paragrafos([...p.cabecalho, ...p.corpo, ...p.rodape]).flatMap(b => b.trechos.filter(t => t.tipo === 'campo')) : [];
+  if (!p) return [];
+  const trechos = [...paragrafos([...p.cabecalho, ...p.corpo, ...p.rodape]).flatMap(b => b.trechos),
+    ...Object.values(p.notas).flatMap(n => n.trechos ?? [])];
+  return trechos.filter(t => t.tipo === 'campo');
+}
+
+export function notasParaImpressao(p: ComposicaoPagina, valores?: ValoresPagina, contar?: (n: number) => void) {
+  if (!p.ordem_notas) {
+    for (const nota of Object.values(p.notas)) contar?.(nota.texto.length);
+    return p.notas;
+  }
+  return Object.fromEntries(p.ordem_notas.map((id, i) => {
+    const n = p.notas[id];
+    const texto = n.trechos?.map(t => {
+      if (t.tipo === 'texto') { contar?.(t.texto.length); return t.texto; }
+      const itens = itensCampo(t, valores);
+      const expandido = t.apresentacao.startsWith('lista_') ? itens.map((item, j) =>
+        (t.apresentacao === 'lista_numerada' ? (j + 1) + '. ' : '• ') + item).join('\n') : textoGrupo(itens, t.apresentacao);
+      contar?.(expandido.length);
+      return expandido;
+    }).join('') ?? n.texto;
+    if (!n.trechos) contar?.(texto.length);
+    return [id, { texto, numero: i + 1 }];
+  }));
 }
 export function itensCampo(c: Ocorrencia, valores?: ValoresPagina) {
   const v = valores?.[c.campo_id];
@@ -169,4 +224,6 @@ export function itensCampo(c: Ocorrencia, valores?: ValoresPagina) {
   return escolhidos.map(x => v.tipo === 'data' ? String(x).split('-').reverse().join('/') :
     typeof x === 'boolean' ? (x ? 'Sim' : 'Não') : typeof x === 'number' ? x.toLocaleString('pt-BR', { maximumFractionDigits: 15 }) : x.trim()).filter(Boolean);
 }
-export const textoGrupo = (itens: string[]) => itens.length < 2 ? itens.join('') : itens.slice(0, -1).join(', ') + ' e ' + itens.at(-1);
+export const textoGrupo = (itens: string[], modo?: Ocorrencia['apresentacao']) => modo === 'em_linha_numerada'
+  ? itens.map((item, i) => (i + 1) + ') ' + item).join('; ')
+  : itens.length < 2 ? itens.join('') : itens.slice(0, -1).join(', ') + ' e ' + itens.at(-1);

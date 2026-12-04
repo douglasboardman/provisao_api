@@ -79,5 +79,6 @@ export function locaisDaReuniao(r: {
 }
 
 export function localDoDocumento(reuniao: ReturnType<typeof locaisDaReuniao> | undefined, previsto: boolean, efetivo?: string) {
-  return previsto ? reuniao?.local_previsto : localDeclarado(efetivo, reuniao?.local_da_sessao ?? null);
+  const local = reuniao?.local_da_sessao ?? (efetivo && efetivo.trim() === reuniao?.local_previsto?.nome ? reuniao.local_previsto : null);
+  return previsto ? reuniao?.local_previsto : localDeclarado(efetivo, local);
 }

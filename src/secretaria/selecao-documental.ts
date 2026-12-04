@@ -28,9 +28,10 @@ export const dataReuniaoAta = Prisma.sql`CASE WHEN d.tipo = 'ATA' THEN
   ELSE (SELECT to_char(r.data, 'YYYY-MM-DD') FROM reuniao r WHERE r.id = v.reuniao_id AND r.igreja_id = d.igreja_id
     AND r.contexto_id = d.contexto_id AND (NOT r.restrito OR d.restrito)) END END`;
 
+const numeroReservado = Prisma.sql`coalesce(d.numero, d.numero_provisorio)`;
 export const numeroFormatado = Prisma.sql`coalesce(v.numero_original, v.fonte_congelada->>'numero',
   CASE WHEN NOT ${versaoHistorica} THEN coalesce(d.identificacao_livro,
-    CASE WHEN d.numero IS NOT NULL THEN concat_ws('/', lpad(d.numero::text, greatest(3, length(d.numero::text)), '0'), d.ano, d.sigla) END) END)`;
+    CASE WHEN ${numeroReservado} IS NOT NULL THEN concat_ws('/', lpad(${numeroReservado}::text, greatest(3, length(${numeroReservado}::text)), '0'), d.ano, d.sigla) END) END)`;
 
 export function buscaNumero(termo: string) {
   const partes = termo.match(/^(\d{1,10})(?=\/|$)(.*)$/);
@@ -61,7 +62,7 @@ export async function selecionarDocumentos(tx: Tx, escopo: Prisma.Sql, parametro
     AND emitida.expedido_em < (SELECT expedido_em FROM expedicao_documento WHERE versao_id = v.id))` : Prisma.sql`false`;
   const tamanho = 30;
   const itens = await tx.$queryRaw<unknown[]>`
-    SELECT d.id AS documento_id, v.id AS versao_id, v.numero AS versao, ${reconvocacao} AS reconvocacao, v.assunto, d.numero, d.ano, d.sigla,
+    SELECT d.id AS documento_id, v.id AS versao_id, v.numero AS versao, ${reconvocacao} AS reconvocacao, v.assunto, ${numeroReservado} AS numero, d.ano, d.sigla,
       d.estado, v.data_documento AS data, ${dataReuniaoAta} AS data_reuniao,
       ${contextoDocumental} AS contexto, c.id AS contexto_id, ${numeroFormatado} AS numero_formatado,
       ${pauta} AS pauta, ARRAY(SELECT a.retrato->>'nome' FROM arrolado_documento a WHERE a.versao_id = v.id ORDER BY 1, a.id) AS arrolados,

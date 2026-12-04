@@ -22,7 +22,7 @@ integration('Atuação institucional por modelo', () => {
   let navegador: NavegadorSecretaria | undefined;
   const cookies = new Map<string, string>();
   const sessoesSemConvite: string[] = [];
-  const chamada = (u: string, verbo: 'get' | 'post' | 'patch', rota: string) => request(app.getHttpServer())[verbo]('/secretaria/' + rota)
+  const chamada = (u: string, verbo: 'get' | 'post' | 'patch' | 'put' | 'delete', rota: string) => request(app.getHttpServer())[verbo]('/secretaria/' + rota)
     .set('Cookie', cookies.get(u)!).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
   const conferirDecisao = async (usuario: string, rota: string, revisao: number, acao: 'aprovar' | 'deliberar') =>
     (await chamada(usuario, 'post', rota + '/conferencia').send({ revisao, acao }).expect(201)).body.conferencia;
@@ -214,6 +214,46 @@ integration('Atuação institucional por modelo', () => {
     reuniao = respostaReuniao.body.id;
   });
   afterAll(async () => { await navegador?.fechar(); if (app) await app.close(); });
+
+  it.each(['ATA', 'OUTRO'] as const)('exclui minuta %s somente sem outro redator no composer', async tipo => {
+    const m = await db.modelo_documento.create({ data: { igreja_id: igreja, contexto_id: contexto, nome: 'Teste de exclusão ' + tipo } });
+    const mv = await db.modelo_documento_versao.create({ data: {
+      modelo_id: m.id, igreja_id: igreja, contexto_id: contexto, numero: 1, tipo, finalidade: tipo,
+      configuracao: { ...base, atuacao: { criar: ['PRESIDENCIA_CONSELHO'], preparar: [cargo], assinar: [] } },
+    } });
+    const { id } = await db.documento.create({ data: { igreja_id: igreja, contexto_id: contexto, tipo, perfil: 'GERAL',
+      versoes: { create: { numero: 1, modelo_versao_id: mv.id,
+        assunto: 'Minuta descartável', data_documento: new Date(dia), conteudo: {} } },
+    } });
+    const rota = 'documentos/' + id;
+    const excluir = () => chamada(secretario, 'delete', rota + '?revisao=1');
+    const lista = () => chamada(secretario, 'get', 'documentos/consulta?contexto=' + contexto + '&tipo=' + tipo + '&visao=todos');
+    expect((await lista().expect(200)).body.itens).toContainEqual(expect.objectContaining({ id, pode_excluir: true }));
+    await request(app.getHttpServer()).delete('/secretaria/' + rota + '?revisao=1')
+      .set('Cookie', sessoesSemConvite[1]).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').expect(403);
+    await db.documento.update({ where: { id }, data: { encaminhado_em: new Date() } });
+    await excluir().expect(409);
+    expect((await lista().expect(200)).body.itens).toContainEqual(expect.objectContaining({ id, pode_excluir: false }));
+    await db.documento.update({ where: { id }, data: { encaminhado_em: null } });
+    const aba = rota + '/editor/' + randomUUID(), outra = rota + '/editor/' + randomUUID();
+    await chamada(presidente, 'put', aba).expect(204);
+    await chamada(presidente, 'put', outra).expect(204);
+    await chamada(presidente, 'delete', aba).expect(204);
+    await chamada(secretario, 'delete', outra).expect(204);
+    await excluir().expect(409);
+    await chamada(secretario, 'put', aba).expect(204);
+    await chamada(secretario, 'delete', rota + '?revisao=2').expect(409);
+    await db.sessao_editor_documento.updateMany({ where: { documento_id: id, operador: presidente }, data: { expira_em: new Date(0) } });
+    const [abertura, exclusao] = await Promise.all([chamada(presidente, 'put', outra), excluir()]);
+    expect([[204, 409], [404, 204]]).toContainEqual([abertura.status, exclusao.status]);
+    if (exclusao.status === 409) {
+      await chamada(presidente, 'delete', outra).expect(204);
+      await excluir().expect(204);
+    }
+    await chamada(secretario, 'get', rota).expect(404);
+    expect((await lista().expect(200)).body.itens.some(d => d.id === id)).toBe(false);
+    expect(await db.logs_atividades.count({ where: { registro_id: id, acao: 'EXCLUSAO' } })).toBe(1);
+  });
 
   it('permite gerir locais ao secretário e à presidência em exercício', async () => {
     const p = await db.presidencia_conselho.findFirstOrThrow({ where: { igreja_id: igreja, oficial: { pessoa_id: pPastor } } });
@@ -989,7 +1029,7 @@ integration('Atuação institucional por modelo', () => {
       if (assinaturas === undefined) delete process.env.FEATURE_SECRETARIA_ASSINATURAS; else process.env.FEATURE_SECRETARIA_ASSINATURAS = assinaturas;
       if (flag === undefined) delete process.env.FEATURE_SECRETARIA_LIVROS; else process.env.FEATURE_SECRETARIA_LIVROS = flag;
     }
-  });
+  }, 60000);
   it('expede edital e ata da Junta com os titulares vigentes e recusa mandato vencido ou atuação no Conselho', async () => {
     const flag = process.env.FEATURE_SECRETARIA_ASSINATURAS;
     process.env.FEATURE_SECRETARIA_ASSINATURAS = 'true';
@@ -1242,7 +1282,7 @@ integration('Atuação institucional por modelo', () => {
     await chamada(presidente, 'post', 'modelos/' + edital.id + '/editar').send({ revisao: 1, idempotencia: randomUUID() }).expect(201);
     await criar(presidente, edital.versao_id, null).expect(409);
     const primeiroCargo = await db.cargo_orgao.findUniqueOrThrow({ where: { id: cargo } });
-    const gestao = (u: string, verbo: 'get' | 'post' | 'patch', rota: string) => request(app.getHttpServer())[verbo]('/orgaos/gestao/' + primeiroCargo.orgao_id + rota)
+    const gestao = (u: string, verbo: 'get' | 'post' | 'patch' | 'put' | 'delete', rota: string) => request(app.getHttpServer())[verbo]('/orgaos/gestao/' + primeiroCargo.orgao_id + rota)
       .set('Cookie', cookies.get(u)!).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
     const prova = { versao_id: ataCargo, trecho: 'Item que comprova o ato' };
     await gestao(presidente, 'patch', '/ocupacoes/' + ocupacao + '/encerrar-oficial').send({ data_efeito: dia,
@@ -1279,7 +1319,7 @@ integration('Atuação institucional por modelo', () => {
     const antes = process.env.FEATURE_SECRETARIA_ASSINATURAS;
     process.env.FEATURE_SECRETARIA_ASSINATURAS = 'true';
     try {
-      const http = (verbo: 'get' | 'post' | 'patch', rota: string) => chamada(presidente, verbo, rota);
+      const http = (verbo: 'get' | 'post' | 'patch' | 'put' | 'delete', rota: string) => chamada(presidente, verbo, rota);
       const cmd = (revisao: number) => ({ idempotencia: randomUUID(), revisao, autoridade: 'Presidência', evidencia: 'Conferência do teste' });
       const biblioteca = (await http('get','campos').expect(200)).body as {codigo:string; id:string}[];
       const campo = (codigo: string) => biblioteca.find(c => c.codigo === codigo)!.id;

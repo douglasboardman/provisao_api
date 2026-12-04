@@ -367,7 +367,7 @@ export class ReferenciasAtaService {
         const acesso = await this.acesso(tx, ator);
         if (!acesso.grupos.some(grupo => grupo !== 'FINANCEIRO')) throw new ForbiddenException('Consulta reservada à Secretaria.');
         const [ata] = (await tx.$queryRaw`
-        SELECT d.id FROM documento d WHERE d.id = ${id} AND d.igreja_id = ${acesso.igreja}
+        SELECT d.id FROM documento d WHERE d.id = ${id} AND d.igreja_id = ${acesso.igreja} AND d.excluido_em IS NULL
         AND d.tipo = 'ATA' AND ${this.documentoVisivel(acesso)}
       `) as { id: string }[];
         if (!ata) throw new NotFoundException('Ata não encontrada.');

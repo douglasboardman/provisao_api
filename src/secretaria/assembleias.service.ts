@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
-import { linhasDoRol, type EventoDoRol } from './rol-assembleia';
+import { consultarRol } from './rol-assembleia';
 import { ComposicaoService } from '../orgaos/composicao.service';
 import { dataCivilNoFuso } from '../orgaos/relogio-igreja';
 import { SecretariaBaseService, dataCivil, json, type AtorSecretaria, type Tx } from './secretaria-base.service';
@@ -8,6 +8,7 @@ import { SecretariaCadastrosService } from './secretaria-cadastros.service';
 import * as dto from './secretaria.dto';
 import { quorumDoModelo } from './regras-modelo-reuniao';
 import { aplicarMesa, conferirVotacao, ehPapelMesa, escopoMesa, incluirOficialMesa, mesaVigente } from './mesa-assembleia';
+import { sincronizarPresencasDaMesa } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 
 type Reuniao = Awaited<ReturnType<SecretariaCadastrosService['reuniao']>>;
@@ -91,20 +92,8 @@ export class AssembleiasService {
     }, { isolationLevel: 'RepeatableRead' });
   }
 
-  async rol(tx: Tx, igreja_id: string, referencia: string) {
-    const dia = dataCivil(referencia);
-    // Trazer todos os eventos do último dia de cada pessoa preserva ambiguidades do acervo.
-    const eventos = await tx.$queryRaw<EventoDoRol[]>`
-      WITH ultima_data AS (
-        SELECT pessoa_id, MAX(data_evento) AS dia
-        FROM eventos_membresia WHERE igreja_id = ${igreja_id} AND data_evento <= ${dia}
-        GROUP BY pessoa_id
-      )
-      SELECT e.pessoa_id, p.nome_completo AS nome, e.data_evento, e.ordem_dia, e.rol::text
-      FROM ultima_data u
-      JOIN eventos_membresia e ON e.igreja_id = ${igreja_id} AND e.pessoa_id = u.pessoa_id AND e.data_evento = u.dia
-      JOIN pessoas p ON p.id = e.pessoa_id AND p.igreja_id = e.igreja_id`;
-    return linhasDoRol(eventos, dia);
+  rol(tx: Tx, igreja_id: string, referencia: string) {
+    return consultarRol(tx, igreja_id, dataCivil(referencia));
   }
 
   previa(a: AtorSecretaria, id: string, referencia: string) {
@@ -241,6 +230,7 @@ export class AssembleiasService {
       const config = dto.configuracaoSchema.parse(versao.modelo.configuracao);
       const conteudo = dto.conteudoSchema.parse(versao.conteudo);
       aplicarMesa(conteudo, mesa, config);
+      sincronizarPresencasDaMesa(conteudo.comparecimento, r.participantes);
       // Atualizar apenas os campos originários da sessão. O edital e os valores recepcionados conservam seus retratos.
       const definicoes = Object.fromEntries(Object.entries(config.definicoes ?? {}).filter(([id,d]) =>
         ['nome_presidente_mesa','nome_secretario_mesa','redator_ata','presentes'].includes(d.origem) && conteudo.valores?.[id]?.origem.tipo !== 'documento_anterior'));

@@ -1,7 +1,7 @@
 import { podeServico } from '../autorizacao/operacao-atual';
 import { AtuacaoModeloService } from '../secretaria/atuacao-modelo.service';
 import { acessoInstitucional, fichaNominal, presidenciaSociedades } from './acesso-sociedades';
-import { cabeNaFaixa, configuracaoOrgao, diaCivilOrgao, faixaCivil, regrasSociedade, sociedadeJuvenil } from './sociedades-regras';
+import { votoNaSociedade, configuracaoOrgao, diaCivilOrgao, faixaCivil, regrasSociedade, sociedadeJuvenil } from './sociedades-regras';
 import { ContaComum, ServicoDaRota, ServicoEmContexto, contaDaSessao } from '../autorizacao/politica';
 import { z } from 'zod';
 import { MandatoDiretoService } from './mandato-direto.service';
@@ -334,11 +334,7 @@ export class OrgaosController {
         return { data_limite: saida, situacao: saida <= dia ? 'REVISAR' : 'PROXIMA', destino: orgao!.tipo_padrao === 'UPA' ? 'UMP' : orgao!.tipo_padrao === 'UCP' ? 'UPA' : null };
       }
       function direitoVoto(m: typeof participacoes[number]) {
-        if (!regra.success || !ativa(m) || !cabeNaFaixa(regra.data, m.pessoa.data_nascimento, dia) ||
-          (regra.data.sexo && regra.data.sexo !== m.pessoa.sexo)) return false;
-        if (m.categoria_participacao === 'LOCAL') return situacao(m.pessoa.id, false) === 'ELEGIVEL';
-        if (m.categoria_participacao === 'ESCOLA_DOMINICAL') return regra.data.escola_dominical;
-        return m.categoria_participacao === 'AUTORIZACAO_CONSELHO' && orgao!.tipo_padrao === 'SAF';
+        return regra.success && ativa(m) && votoNaSociedade(regra.data, orgao!.tipo_padrao, dia, m, situacao(m.pessoa.id, false) === 'ELEGIVEL');
       }
       return { orgao, consulta_nominal: nominal, pode_configurar: podeConfigurar,
         prazo_sugerido_cargos: typeof prazoSugerido === 'number' ? prazoSugerido : null,

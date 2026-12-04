@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { hashAto } from '../orgaos/idempotencia';
 import { registrarEventoDocumental } from './operacao-documental';
 import { imagensDaEstrutura } from './secretaria.dto';
-import { aplicarMargensDoLivro, htmlDocumento, type FonteRenderizacao } from './renderizador';
+import { aplicarMargensDoLivro, comporImpressao, type FonteRenderizacao } from './renderizador';
 
 type Anexo = { arquivo_id: string; nome: string; arquivo: { sha256: string; tamanho: number } };
 
@@ -12,9 +12,11 @@ export function impressaoDocumental(entrada: FonteRenderizacao, anexos: Anexo[])
   const fonte = aplicarMargensDoLivro(entrada);
   const regra = 1 as const;
   const pagina = fonte.conteudo.composicao;
+  const { html, notas } = comporImpressao({ ...fonte, finalidade: 'MATRIZ_APROVADA' });
   const sha256 = hashAto({
-    regra, html: htmlDocumento({ ...fonte, finalidade: 'MATRIZ_APROVADA' }),
+    regra, html,
     formato: pagina?.versao_formato, pagina: pagina?.pagina, notas: pagina?.notas,
+    ...(pagina?.ordem_notas && { notas_renderizadas: notas }),
     imagens: imagensDaEstrutura(fonte.conteudo.estrutura, pagina),
     livro: fonte.livro,
     rodapeInstitucional: !pagina && !fonte.livro && fonte.tipo === 'OUTRO' ? fonte.igreja : undefined,

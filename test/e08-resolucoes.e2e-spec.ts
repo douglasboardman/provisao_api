@@ -9,6 +9,7 @@ import { Test } from '@nestjs/testing';
 import { PDFDocument } from 'pdf-lib';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { OutboxService } from '../src/outbox/outbox.service';
 import { SessionService } from '../src/auth/session.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { sha256 } from '../src/secretaria/expedicao-arquivos';
@@ -281,6 +282,87 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     if (storage) await rm(storage, { recursive: true, force: true });
   });
 
+  it('aprova a leitura, permite retomada e consolida o número somente na expedição física', async () => {
+    const entrada = versao([]);
+    entrada.modelo_versao_id = vedado;
+    entrada.conteudo.teor = '  Primeira   linha.\n  \n  Segunda linha. ';
+    entrada.conteudo.numeracao_minuta = { modo: 'MANUAL', numero: 87 };
+    const { id } = (await criar(entrada).expect(201)).body;
+    const ler = async (revisao: number, acao: string) => (await http('post', `documentos/${id}/conferencia`).send({ revisao, acao }).expect(201)).body.conferencia;
+    const registrar = async (revisao: number) => http('post', `documentos/${id}/aprovar-leitura`).send({
+      ...comando(revisao), conferencia: await ler(revisao, 'aprovar-leitura'),
+    }).expect(201);
+    await registrar(1);
+    const reserva = await prisma.documento.findUniqueOrThrow({ where: { id } });
+    expect(reserva.numero).toBeNull();
+    expect(reserva.numero_provisorio).toBe(87);
+    const aprovada = (await http('get', 'documentos/'+id)).body;
+    expect(aprovada.versoes[0].conteudo.teor).toBe('Primeira linha.\nSegunda linha.');
+    expect(aprovada.versoes[0].deliberacoes[0].resultado).toBe('APROVADA');
+    expect((await criar(entrada)).status).toBe(409);
+    const sequencial = structuredClone(entrada);
+    sequencial.conteudo.numeracao_minuta = { modo: 'SEQUENCIAL', numero: null };
+    const previa = await http('post', `contextos/${contexto}/previa-fontes`).send({ versao: sequencial, acao: 'criar', restrito: false }).expect(201);
+    expect(previa.body.numero_previa).toBe(88);
+    await http('post', `documentos/${id}/retomar-ata`).send({ revisao: 2, idempotencia: randomUUID() }).expect(201);
+    expect((await prisma.documento.findUniqueOrThrow({ where: { id } })).numero_provisorio).toBeNull();
+    await registrar(3);
+    await http('post', `documentos/${id}/coletar-ata`).send({ ...comando(4), conferencia: await ler(4, 'coletar-ata'), modalidade: 'FISICA' }).expect(201);
+    const coleta = (await http('get', 'documentos/'+id)).body;
+    expect(coleta.estado).toBe('APROVADO');
+    await expedirFisicamente(coleta);
+    const final = await prisma.documento.findUniqueOrThrow({ where: { id } });
+    expect(final).toMatchObject({ estado: 'EXPEDIDO', numero: 87, numero_provisorio: null });
+  });
+
+  it('convida os signatários da ata aprovada e expede após a última assinatura obrigatória', async () => {
+    const conta = await prisma.usuarios.findFirstOrThrow({ where: { igreja_id: igreja, pessoa_id: lider } });
+    await prisma.pessoas.update({ where: { id: lider }, data: { email: conta.email_login } });
+    const entrada = versao([]);
+    entrada.modelo_versao_id = vedado;
+    entrada.conteudo.numeracao_minuta = { modo: 'SEQUENCIAL', numero: null };
+    const { id } = (await criar(entrada).expect(201)).body;
+    const decidir = async (revisao: number, acao: string, dados = {}) => {
+      const { body } = await http('post', `documentos/${id}/conferencia`).send({ revisao, acao }).expect(201);
+      await http('post', `documentos/${id}/${acao}`).send({ ...comando(revisao), conferencia: body.conferencia, ...dados }).expect(201);
+    };
+    await decidir(1, 'aprovar-leitura');
+    await decidir(2, 'coletar-ata', { modalidade: 'ELETRONICA' });
+    const where = { documento_id: id };
+    const versaoId = (await prisma.documento_versao.findFirstOrThrow({ where })).id;
+    const envio = jest.spyOn(app.get(OutboxService), 'enqueueSignature');
+    try {
+      for (let i = 0; i < 45 && !envio.mock.calls.length; i++) await app.get(RascunhosService).executarUm();
+      expect(envio.mock.calls).toHaveLength(1);
+      const [, convite, token] = envio.mock.calls[0];
+      expect(await prisma.outbox_email.count({ where: { convite_assinatura_id: convite } })).toBe(1);
+      const portal = (acao: string) => request(app.getHttpServer()).post('/assinaturas/convite/' + acao)
+        .set('Cookie', cookies.get('gestor')!).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
+      const { body: leitura } = await portal('consulta').send({ token }).expect(201);
+      const escopo = { token, versao_id: versaoId, manifesto_sha256: leitura.manifesto_sha256 };
+      await portal('arquivo').send(escopo).expect(201);
+      expect((await prisma.documento.findUniqueOrThrow({ where: { id } })).numero).toBeNull();
+      await portal('decisao').send({ ...escopo, decisao: 'ASSINAR', consentimento: true }).expect(201);
+      for (let i = 0; i < 45 && await app.get(ExpedicaoWorkerService).executarUm(); i++) {
+        if ((await prisma.documento.findUniqueOrThrow({ where: { id } })).estado === 'EXPEDIDO') break;
+      }
+      expect(await prisma.documento.findUniqueOrThrow({ where: { id } })).toMatchObject({ estado: 'EXPEDIDO', numero: expect.any(Number), numero_provisorio: null });
+    } finally {
+      envio.mockRestore();
+      await prisma.pessoas.update({ where: { id: lider }, data: { email: null } });
+    }
+  });
+
+  it('usa o assunto da pauta e aceita aprovação com alterações só com o texto deliberado', async () => {
+    const item = await prisma.item_pauta_reuniao.findFirstOrThrow({ where: { reuniao_id: reuniao } });
+    const registro = { ...resolucao(), item_pauta_id: item.id, assunto: '', texto_proposta: null, resultado: 'APROVADA_COM_ALTERACOES' as const };
+    await criar(versao([{ ...registro, item_pauta_id: null }])).expect(400);
+    await criar(versao([{ ...registro, item_pauta_id: randomUUID() }])).expect(400);
+    const { body } = await criar(versao([registro])).expect(201);
+    const { body: documento } = await http('get', `documentos/${body.id}`).expect(200);
+    expect(documento.versoes[0].resolucoes[0]).toMatchObject({ assunto: item.descricao, texto_proposta: null, texto_deliberado: registro.texto_deliberado });
+  });
+
   it('aplica a política do modelo e veda vínculos cruzados, duplicação, dissidência secreta e eficácia indevida', async () => {
     const semResolucoes = (await criar(versao()).expect(201)).body.id;
     await http('post', `documentos/${semResolucoes}/encaminhar`).send(comando(1)).expect(400);
@@ -444,6 +526,53 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     const { texto } = await expedirFisicamente(aprovado);
     expect(texto).toContain('Sem proponente informado');
   }, 120_000);
+  it('preenche a mesa pela ata agendada, resolve os campos na prévia e consolida os titulares ao iniciar a coleta', async () => {
+    const base = await prisma.reuniao.findUniqueOrThrow({ where: { id: reuniao } });
+    const nova = await prisma.reuniao.create({ data: { contexto_id: contexto, igreja_id: igreja, modalidade: base.modalidade, data: base.data,
+      dados: { ...(base.dados as object), participantes: [], situacao: 'AGENDADA', horario_previsto: '10:00', quorum_conferido: false,
+        inicio: null, fim: null, resultado: '' } } });
+    const original = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: vedado } });
+    const presidente = await prisma.campo_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, origem: 'nome_presidente_mesa' } });
+    const m = await http('post', 'modelos').send({ contexto_id: contexto, nome: 'Ata com mesa indicada na redação', tipo: 'ATA',
+      finalidade: 'ATA_AGO', publicar: true, idempotencia: randomUUID(),
+      configuracao: { ...(original.configuracao as object), assinaturas_reuniao: 'MESA', obrigatorios_biblioteca: [presidente.id] } }).expect(201);
+    const entrada = versao([]);
+    entrada.reuniao_id = nova.id;
+    entrada.modelo_versao_id = m.body.versao_id;
+    entrada.conteudo.comparecimento = { automatico: false, listas: { geral: [lider, coautora] } };
+    entrada.conteudo.arrolados = entrada.conteudo.arrolados.map(p => p.pessoa_id === coautora ?
+      { ...p, assina: true, obrigatorio: true, papeis: ['SECRETARIO'], fundamento: 'Secretariou a reunião.' } : p);
+    const previa = () => http('post', `contextos/${contexto}/previa-fontes`).send({ versao: entrada, acao: 'criar', restrito: false });
+    expect((await previa().expect(201)).body.destino_pendencia).toBe('mesa-PRESIDENTE');
+    entrada.conteudo.mesa_ata = { PRESIDENTE: externo, SECRETARIO: coautora };
+    await previa().expect(400);
+    entrada.conteudo.comparecimento.listas.geral.push(externo);
+    await previa().expect(400);
+    entrada.conteudo.comparecimento.listas.geral.pop();
+    await prisma.reuniao.update({ where: { id: nova.id }, data: { instalacao_formal: true } });
+    entrada.conteudo.mesa_ata.PRESIDENTE = lider;
+    await previa().expect(400);
+    await prisma.reuniao.update({ where: { id: nova.id }, data: { instalacao_formal: false } });
+    const resposta = (await previa().expect(201)).body;
+    expect(resposta.pendencia_leitura).toBeNull();
+    const pessoa = await prisma.pessoas.findUniqueOrThrow({ where: { id: lider } });
+    expect(resposta.valores[presidente.id].valor).toBe(pessoa.nome_completo);
+    const { id } = (await criar(entrada).expect(201)).body;
+    const detalhe = (await http('get', 'documentos/' + id).expect(200)).body;
+    expect(detalhe.versoes[0].conteudo.mesa_ata).toEqual(entrada.conteudo.mesa_ata);
+    expect(detalhe.tramitacao.pendencias).toEqual([]);
+    expect(await prisma.participante_reuniao.count({ where: { reuniao_id: nova.id } })).toBe(0);
+    for (const [i, acao] of ['aprovar-leitura', 'coletar-ata'].entries()) {
+      const revisao = i + 1;
+      const { body } = await http('post', `documentos/${id}/conferencia`).send({ revisao, acao }).expect(201);
+      await http('post', `documentos/${id}/${acao}`).send({ ...comando(revisao), conferencia: body.conferencia,
+        ...(acao === 'coletar-ata' && { modalidade: 'FISICA' }) }).expect(201);
+    }
+    const titulares = await prisma.participante_reuniao.findMany({ where: { reuniao_id: nova.id } });
+    expect(titulares).toEqual(expect.arrayContaining([expect.objectContaining({ pessoa_id: lider, presente: true, papeis: ['PRESIDENTE'] }),
+      expect.objectContaining({ pessoa_id: coautora, presente: true, papeis: ['SECRETARIO'] })]));
+  });
+
   it('confere a identidade da mesa e reúne os papéis de quem presidiu e secretariou', async () => {
     const original = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: modelo } });
     const m = await http('post', 'modelos').send({ contexto_id: contexto, nome: 'Ata assinada pela mesa', tipo: 'ATA',
@@ -479,8 +608,8 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
       configuracao: { ...(original.configuracao as object), assinaturas_reuniao: 'PRESENTES', composicao_padrao: composicao } }).expect(201);
     const itens = await prisma.item_pauta_reuniao.findMany({ where: { reuniao_id: reuniao }, orderBy: { ordem: 'asc' } });
     const decisoes = ['Primeira escolha', 'Segunda escolha', 'Terceira escolha'].map((assunto,i) =>
-      ({ ...resolucao(i+1), assunto, item_pauta_id: itens[i === 2 ? 1 : 0].id }));
-    decisoes[1].texto_deliberado = 'Explicação da decisão tomada. '.repeat(180);
+      ({ ...resolucao(i+1), assunto, texto_deliberado: assunto + " confirmada.", item_pauta_id: itens[i === 2 ? 1 : 0].id }));
+    decisoes[1].texto_deliberado += ' Explicação da decisão tomada.'.repeat(180);
     const entrada = versao([...decisoes].reverse());
     entrada.modelo_versao_id = m.body.versao_id;
     entrada.conteudo.teor = '';
@@ -496,7 +625,7 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     await http('patch', 'documentos/' + id).send({ idempotencia: randomUUID(), revisao: 1, versao: entrada }).expect(200);
     const aprovado = await aprovar(id, 2);
     const v = aprovado.versoes[0];
-    expect(v.conteudo.valores[campo.id].valor.map((s: string) => s.split(' — ')[0])).toEqual(decisoes.map(r => r.assunto));
+    expect(v.conteudo.valores[campo.id].valor).toEqual(decisoes.map(r => r.texto_deliberado));
     const { texto } = await expedirFisicamente(aprovado);
     const limpo = texto.replace(/\s+/g, ' ');
     expect(limpo.indexOf('Abertura da pauta')).toBeLessThan(limpo.indexOf('Primeira escolha'));

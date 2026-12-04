@@ -1,7 +1,7 @@
 import { ContaComum as ContaContextual } from '../autorizacao/politica';
 import { ContaComum } from '../autorizacao/politica';
 import { tipoImagemDocumental } from './imagens-documentais';
-import { Body, Controller, Get, Header, HttpCode, UploadedFile, UseInterceptors, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Request, Res, UseGuards, DefaultValuePipe, BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
+import { Body, Controller, Delete, Put, Get, Header, HttpCode, UploadedFile, UseInterceptors, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Query, Request, Res, UseGuards, DefaultValuePipe, BadRequestException, NotFoundException, ConflictException } from '@nestjs/common';
 import { usuarios_perfil as Perfil } from '@prisma/client';
 import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -123,6 +123,13 @@ export class SecretariaController {
   pessoasDoContexto(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) {
     return this.cadastros.pessoasDoContexto(req.user, id);
   }
+  @ContaComum()
+  @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('contextos/:id/modelos/:versao/pessoas-para-campos')
+  pessoasParaCampos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string) {
+    return this.cadastros.pessoasParaCampos(req.user, id, versao);
+  }
   @OperacaoContextual()
   @Get('contextos/:id/cargos') cargos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) { return this.cadastros.cargos(req.user, id); }
   @Header('Cache-Control', 'private, no-store')
@@ -190,6 +197,24 @@ export class SecretariaController {
   @ConsultaContextualAtas()
   @Post('documentos/:id/sigilo') sigiloAta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.alterarSigiloAta(req.user, id, b); }
   @OperacaoContextual()
+  @HttpCode(204)
+  @Put('documentos/:id/editor/:aba')
+  abrirEditor(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('aba', ParseUUIDPipe) aba: string) {
+    return this.documentos.abrirEditor(req.user, id, aba);
+  }
+  @OperacaoContextual()
+  @HttpCode(204)
+  @Delete('documentos/:id/editor/:aba')
+  fecharEditor(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('aba', ParseUUIDPipe) aba: string) {
+    return this.documentos.fecharEditor(req.user, id, aba);
+  }
+  @OperacaoContextual()
+  @HttpCode(204)
+  @Delete('documentos/:id')
+  excluirMinuta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Query('revisao', ParseIntPipe) revisao: number) {
+    return this.documentos.excluirMinuta(req.user, id, revisao);
+  }
+  @OperacaoContextual()
   @Patch('documentos/:id') editar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.editar(req.user, id, b); }
   @OperacaoContextual()
   @Post('contextos/:id/previa-fontes') previaPreparacao(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.previaPreparacao(req.user, id, b); }
@@ -237,6 +262,12 @@ export class SecretariaController {
   @Post('documentos/:id/encaminhar') encaminhar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'encaminhar', b); }
   @OperacaoContextual()
   @Post('documentos/:id/aprovar') aprovar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'aprovar', b); }
+  @OperacaoContextual()
+  @Post('documentos/:id/aprovar-leitura') aprovarLeitura(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'aprovar-leitura', b); }
+  @OperacaoContextual()
+  @Post('documentos/:id/coletar-ata') coletarAta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'coletar-ata', b); }
+  @OperacaoContextual()
+  @Post('documentos/:id/retomar-ata') retomarAta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.retomarLeitura(req.user, id, b); }
   @Post('documentos/:id/cancelar') cancelar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'cancelar', b); }
   @Post('documentos/:id/anular') anular(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'anular', b); }
   @Post('documentos/:id/retificar') retificar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.retificar(req.user, id, b); }

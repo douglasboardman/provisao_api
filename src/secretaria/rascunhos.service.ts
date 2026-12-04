@@ -1,4 +1,5 @@
 import { verificarSigiloDosAnexos } from './sigilo-anexos';
+import { AssinaturasService } from './assinaturas.service';
 import { mesaVigente } from './mesa-assembleia';
 import { ForbiddenException } from '@nestjs/common';
 import { impressaoDocumental } from './impressao-documental';
@@ -11,7 +12,7 @@ import { PrivateStorageService } from '../private-storage/private-storage.servic
 import { hashAto, transacaoComRetentativa } from '../orgaos/idempotencia';
 import { AtorSecretaria, SecretariaBaseService, Tx, json } from './secretaria-base.service';
 import { validar, conteudoSchema, configuracaoSchema, imagensDaEstrutura, politicaLivro } from './secretaria.dto';
-import { FonteRenderizacao, gerarPdf, medirPaginasLivro } from './renderizador';
+import { FonteRenderizacao, LimiteExpansaoDocumento, gerarPdf, medirPaginasLivro } from './renderizador';
 import { decodificarImagemDocumental, limitePixelsDocumento, logoDocumental } from './imagens-documentais';
 
 import { assinaturasDisponiveis } from './expedicao-estado';
@@ -47,7 +48,7 @@ const conflitoDeFila = (erro: unknown) => erro instanceof Prisma.PrismaClientKno
 @Injectable()
 export class RascunhosService {
   constructor(private readonly base: SecretariaBaseService, private readonly storage: PrivateStorageService,
-    private readonly cadastros: SecretariaCadastrosService, private readonly livros: LivrosService) {}
+    private readonly cadastros: SecretariaCadastrosService, private readonly livros: LivrosService, readonly assinaturas: AssinaturasService) {}
 
   private async fonte(tx: Tx, documento: Pick<Documento, 'igreja_id' | 'tipo'>, versao: VersaoFonte, igreja: Igreja, arrolados: SignatarioRenderizacao[], numero: string, contexto: string, finalidade: FonteRenderizacao['finalidade'], vinculo?: Vinculo | null, decisoes?: FonteRenderizacao['resolucoes'], tituloPreservado?: string): Promise<FonteTrabalho> {
     if (!versao.modelo) throw new BadRequestException('A ata legada usa o PDF original do acervo.');
@@ -57,6 +58,8 @@ export class RascunhosService {
     const config = validar(configuracaoSchema, versao.modelo.configuracao);
     const conteudo = validar(conteudoSchema, versao.conteudo);
     const decisoesNoTexto = ocorrencias(conteudo.composicao).some(c => config.definicoes?.[c.campo_id]?.origem === 'deliberacoes_reuniao');
+    const noCorpo = (r: { referencia_texto_id?: string | null }) => !decisoesNoTexto || r.referencia_texto_id;
+    const resolucoes = decisoes ? decisoes.filter(noCorpo) : resolucoesParaMatriz(versao.resolucoes.filter(noCorpo), arrolados);
     const blocos = imagensDaEstrutura(conteudo.estrutura, conteudo.composicao);
     const imagens = new Set(blocos.map(b => b.arquivo_id));
     const arquivos = versao.anexos.filter(x => imagens.has(x.arquivo_id))
@@ -66,8 +69,8 @@ export class RascunhosService {
       throw new BadRequestException('Vincule todas as imagens à versão. O total permitido é de 4 MB.');
     }
     const signatarios = arrolados.filter(p => p.assina).sort((a, b) => a.pessoa_id.localeCompare(b.pessoa_id)).map(p => {
-      const retrato = p.retrato as { nome: string; cargos?: { nome: string }[] };
-      const cargo = retrato.cargos?.map(c => c.nome).join(', ');
+      const retrato = p.retrato as { nome: string; titulo_institucional?: string; cargos?: { nome: string }[] };
+      const cargo = [...new Set([retrato.titulo_institucional, ...(retrato.cargos ?? []).map(c => c.nome)].filter(Boolean))].join(', ');
       return cargo ? `${retrato.nome} — ${cargo}` : retrato.nome;
     });
     const { url_logo, ...dadosIgreja } = igreja;
@@ -81,7 +84,7 @@ export class RascunhosService {
         ...(vinculo ? { livro: { numero: vinculo.livro.numero, serie: vinculo.livro.serie, perfil: vinculo.livro.perfil, natureza: vinculo.natureza } } : {}), tiposCampos: config.tipos_campos,
         data: versao.data_documento.toISOString().slice(0, 10), igreja: dadosIgreja,
         logo: await logoDocumental(url_logo), conteudo, signatarios, imagens: {},
-        ...(!decisoesNoTexto && (decisoes?.length || versao.resolucoes.length) ? { resolucoes: decisoes ?? resolucoesParaMatriz(versao.resolucoes, arrolados) } : {}),
+        ...(resolucoes.length ? { resolucoes } : {}),
       },
     };
   }
@@ -97,7 +100,10 @@ export class RascunhosService {
     const fonte = await this.fonte(tx, d, v, igreja, arrolados, numero, contexto, 'MATRIZ_APROVADA', vinculo, decisoes);
     if (assinaturasDisponiveis()) fonte.fonte.assinaturaSeparada = true;
     try { return { ...fonte, impressao: impressaoDocumental(fonte.fonte, v.anexos) }; }
-    catch { throw new BadRequestException('Não foi possível compor a matriz. Confira os campos, as notas e os limites de conteúdo da página.'); }
+    catch (erro) {
+      if (erro instanceof LimiteExpansaoDocumento) throw new BadRequestException(erro.message);
+      throw new BadRequestException('Não foi possível compor a matriz. Confira os campos e as notas da página.');
+    }
   }
 
   enfileirarMatriz(tx: Tx, a: AtorSecretaria, d: Documento, v: Versao, fonte: FonteTrabalho) {
@@ -179,7 +185,7 @@ export class RascunhosService {
       if (expedicao?.arquivo_final_id) throw new ConflictException('Esta versão já possui via expedida arquivada.');
       if (job) return this.repetirFalha(tx, job);
       const salva = v.fonte_congelada as unknown as {
-        renderizacao?: FonteTrabalho; igreja?: Igreja; contexto?: { nome: string }; numero?: string; titulo_modelo?: string;
+        resolucoes_somente_deliberado?: boolean; renderizacao?: FonteTrabalho; igreja?: Igreja; contexto?: { nome: string }; numero?: string; titulo_modelo?: string;
         arrolados?: Versao['arrolados']; registro_livro?: Pick<registro_livro, 'natureza' | 'posicao_inicio' | 'posicao_fim' | 'numero_visivel_inicio'> & {
           numero_livro: number; serie_livro: string;
         };
@@ -193,6 +199,9 @@ export class RascunhosService {
         throw new BadRequestException('A paginação histórica desta versão não está disponível.');
       const fonte = await this.fonte(tx, d, v, { ...salva.igreja, url_logo: null }, salva.arrolados ?? v.arrolados, salva.numero,
         salva.contexto.nome, 'RECONSTRUCAO', null, undefined, salva.titulo_modelo ?? v.assunto);
+      if (!salva.resolucoes_somente_deliberado) {
+        for (const r of fonte.fonte.resolucoes ?? []) delete r.somente_deliberado;
+      }
       if (registro && v.livro) {
         fonte.fonte.livro = { numero: registro.numero_livro, serie: registro.serie_livro, perfil: v.livro.perfil,
           natureza: registro.natureza, paginas: registro.posicao_fim - registro.posicao_inicio + 1, numeroVisivel: registro.numero_visivel_inicio };
@@ -338,7 +347,10 @@ export class RascunhosService {
         where: { id: job.id },
         data: { estado: arquivo || (valido && paginas) ? 'CONCLUIDO' : 'OBSOLETO', arquivo_id: arquivo?.id, paginas_medidas: valido ? paginas : undefined, concluido_em: new Date(), reserva_id: null, reserva_ate: null },
       });
-    }, { timeout: 10000 });
+      if (arquivo && job.finalidade === 'MATRIZ_APROVADA' && job.revisao_documento > 0) {
+        await this.assinaturas.iniciarColetaDaMatriz(tx, job.versao_id, { sub: job.usuario_id, igreja_id: job.igreja_id });
+      }
+    }, { timeout: 60000 });
   }
 
   async pdfConferencia(trabalho: FonteTrabalho) {

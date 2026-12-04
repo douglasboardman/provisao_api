@@ -50,6 +50,7 @@ const camposEfetivos = z.strictObject({
   fim: z.iso.datetime({ offset: true }),
   local: z.string().trim().min(1).max(255),
   presentes: quantidade,
+  membros_presentes: quantidade.optional(),
   habilitados_presentes: quantidade,
   universo: quantidade,
   minimo_declarado: quantidade.optional(),
@@ -62,6 +63,7 @@ export const efetivosAta = camposEfetivos.refine(
   (v) =>
     Date.parse(v.inicio) <= Date.parse(v.fim) &&
     v.habilitados_presentes <= v.presentes &&
+    (v.membros_presentes ?? 0) <= v.presentes &&
     v.habilitados_presentes <= v.universo &&
     (v.pastores_presentes ?? 0) + (v.regentes_presentes ?? 0) <= v.habilitados_presentes &&
     (v.regentes_presentes ?? 0) <= (v.regentes_exercicio ?? Infinity),

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Put, HttpCode, Get, Header, Param, ParseUUIDPipe, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { RolesGuard } from '../auth/guards/roles/roles.guard';
@@ -79,6 +79,16 @@ export class MinhaAssembleiaController {
   @Header('Cache-Control', 'private, no-store')
   ficha(@Req() req: Request) {
     return this.servico.ficha(this.credencial(req));
+  }
+  @Put('editor/:aba')
+  @HttpCode(204)
+  abrirEditor(@Req() req: Request, @Param('aba', ParseUUIDPipe) aba: string) {
+    return this.servico.editor(this.credencial(req), aba, true);
+  }
+  @Delete('editor/:aba')
+  @HttpCode(204)
+  fecharEditor(@Req() req: Request, @Param('aba', ParseUUIDPipe) aba: string) {
+    return this.servico.editor(this.credencial(req), aba, false);
   }
   @Get('pessoas')
   @Header('Cache-Control', 'private, no-store')
