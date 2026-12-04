@@ -30,7 +30,7 @@ const bloco = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('ASSINATURAS') }).strict(),
 ]);
 export const estruturaSchema = z.object({ cabecalho: z.array(bloco).max(30), corpo: z.array(bloco).max(200), rodape: z.array(bloco).max(30) }).strict().refine(v => JSON.stringify(v).length <= 200000, 'Estrutura excede o limite permitido.');
-export const camposDeCadastro = ['contexto_nome', 'contexto_sigla', 'contexto_por_extenso', 'data_prevista_reuniao', 'horario_previsto_reuniao', 'horario_previsto_reuniao_por_extenso', 'numero_livro', 'titular_livro', 'serie_livro', 'capacidade_folhas_livro', 'modalidade_livro', 'nome_convocante', 'nome_preparador', 'nome_secretario_livro', 'nome_presidente_mesa', 'nome_secretario_mesa'] as const;
+export const camposDeCadastro = ['contexto_nome', 'contexto_sigla', 'contexto_por_extenso', 'data_prevista_reuniao', 'horario_previsto_reuniao', 'horario_previsto_reuniao_por_extenso', 'local_previsto_reuniao', 'modalidade_reuniao', 'numero_livro', 'titular_livro', 'serie_livro', 'capacidade_folhas_livro', 'modalidade_livro', 'nome_convocante', 'nome_preparador', 'nome_secretario_livro', 'nome_presidente_mesa', 'nome_secretario_mesa'] as const;
 export const definicaoCampo = z.strictObject({
   nome: z.string().trim().min(1).max(120), tipo: z.enum(['texto','numero','data','sim_nao']),
   multiplo: z.boolean(), origem: z.enum(['manual','igreja','assunto','data_documento','redator_ata','local_reuniao','presentes','pauta_reuniao','deliberacoes_reuniao',...camposDeCadastro, ...camposNumeracao, ...camposDataHoraReuniao, ...camposEndereco]),

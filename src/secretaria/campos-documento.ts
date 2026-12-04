@@ -62,7 +62,7 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
   v.conteudo.autores_origem = { preparador: fontes.preparador ?? salvo?.autores_origem?.preparador ?? null,
     convocante: salvo?.autores_origem?.convocante ?? fontes.convocante ?? null };
   const r = fontes.reuniao, l = fontes.livro;
-  const dados = r?.dados as { data: string; inicio?: string; fim?: string; horario_previsto?: string; situacao?: string; local: string; participantes?: { pessoa_id: string }[] } | undefined;
+  const dados = r?.dados as { data: string; inicio?: string; fim?: string; horario_previsto?: string; formato?: string; situacao?: string; local: string; participantes?: { pessoa_id: string }[] } | undefined;
   const efetivos = fontes.previsto ? undefined : v.conteudo.efetivos;
   const local = localDoDocumento(r, fontes.previsto, efetivos?.local);
   const endereco = local?.endereco;
@@ -105,6 +105,8 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     'reuniao.fim.data_local': diaEncerramento,
     'reuniao.fim.data_local_por_extenso': diaEncerramento && juntarDataReuniaoPorExtenso(dataReuniaoPorExtenso(new Date(diaEncerramento+'T00:00Z'))),
     'reuniao.local': local?.nome,
+    'reuniao.local_previsto': r?.local_previsto?.nome,
+    'reuniao.formato': dados?.formato,
     'reuniao.itens_pauta.descricoes_em_ordem': (fontes.previsto || emSessao) ? r?.itens_pauta.map(i => limparItemPauta(i.descricao)).filter(Boolean) ?? [] : [],
     'reuniao.participantes.nomes_presentes': [...nomesPresentes.values()].filter(Boolean),
     'mesa.presidente_mesa.nome': mesa('PRESIDENTE'), 'mesa.secretario_mesa.nome': mesa('SECRETARIO'),
@@ -170,9 +172,11 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     if (!mapa) throw new BadRequestException('Origem indisponível para o campo ' + d.nome + '.');
     const origem: Retrato = { cadastro: mapa.cadastro };
     if (['reuniao','mesa'].includes(mapa.cadastro) && r) Object.assign(origem, {registro_id: r.id, revisao: r.revisao});
-    if (mapa.cadastro === 'reuniao' && (mapa.propriedade === 'local' || mapa.propriedade.startsWith('local.')) && local) {
-      origem.origem_local = local.origem;
-      if (local.origem === 'cadastro_previsto') Object.assign(origem, { cadastro: 'local_reuniao', registro_id: local.registro_id, revisao: local.revisao });
+    const localDaFonte = mapa.propriedade === 'local_previsto' ? r?.local_previsto
+      : mapa.propriedade === 'local' || mapa.propriedade.startsWith('local.') ? local : undefined;
+    if (mapa.cadastro === 'reuniao' && localDaFonte) {
+      origem.origem_local = localDaFonte.origem;
+      if (localDaFonte.origem === 'cadastro_previsto') Object.assign(origem, { cadastro: 'local_reuniao', registro_id: localDaFonte.registro_id, revisao: localDaFonte.revisao });
     }
     if (mapa.cadastro === 'reuniao' && mapa.propriedade === 'data' && r) origem.origem_data = diaEfetivo && mapa.transformacao ? 'efetiva' : 'prevista';
     if (mapa.cadastro === 'reuniao' && mapa.propriedade === 'fim' && diaEncerramento &&

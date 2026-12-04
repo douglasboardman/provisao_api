@@ -270,12 +270,15 @@ export class SecretariaCadastrosService {
       const conteudo = dto.conteudoSchema.safeParse(v.conteudo);
       const config = dto.configuracaoSchema.safeParse(v.modelo.configuracao);
       if (!conteudo.success || !config.success) return true;
-      const local = localDoDocumento(locaisDaReuniao(v.reuniao), v.modelo.tipo === 'OUTRO' && v.modelo.finalidade === 'CONVOCACAO', conteudo.data.efetivos?.local);
-      if (local?.registro_id !== id) return false;
+      const locais = locaisDaReuniao(v.reuniao);
+      const local = localDoDocumento(locais, v.modelo.tipo === 'OUTRO' && v.modelo.finalidade === 'CONVOCACAO', conteudo.data.efetivos?.local);
+      if (local?.registro_id !== id && locais.local_previsto.registro_id !== id) return false;
       const campos = [...ocorrencias(conteudo.data.composicao).map(uso => uso.campo_id), ...(config.data.obrigatorios_biblioteca ?? [])];
       return campos.some(campo => {
         const definicao = config.data.definicoes?.[campo];
         if (!definicao || conteudo.data.valores?.[campo]?.origem.tipo === 'documento_anterior') return false;
+        if (definicao.origem === 'local_previsto_reuniao') return locais.local_previsto.registro_id === id;
+        if (local?.registro_id !== id) return false;
         const mapa = definicao.mapeamento;
         return mapa ? mapa.cadastro === 'reuniao' && (mapa.propriedade === 'local' || mapa.propriedade.startsWith('local.'))
           : definicao.origem === 'local_reuniao' || camposEndereco.some(c => c === definicao.origem);

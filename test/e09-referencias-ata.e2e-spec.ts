@@ -1363,6 +1363,7 @@ integracao('E09 – referências documentais', () => {
     const biblioteca = await prisma.campo_secretaria.findMany({ where: { igreja_id: igreja } });
     const campo = (codigo: string) => biblioteca.find(c => c.codigo === codigo)!.id;
     const nome = campo('LOCAL_REUNIAO'), numero = campo('ENDERECO_NUMERO'), pauta = campo('PAUTA_REUNIAO');
+    const previsto = campo('LOCAL_PREVISTO_REUNIAO'), modalidade = campo('MODALIDADE_REUNIAO');
     const anunciado = campo('OBSERVACOES'), convocada = campo('PAUTA');
     const local = { descritivo: 'Salão antigo', endereco_logradouro: 'Rua A', endereco_numero: '10',
       extenso_personalizado: 'Rua A', declarativo_personalizado: 'na Rua A' };
@@ -1379,7 +1380,7 @@ integracao('E09 – referências documentais', () => {
       })) });
       const modelo = (await http('post', '/secretaria/modelos').send({ publicar: true, contexto_id, idempotencia: randomUUID(),
         nome: 'Edital da reunião', tipo: 'OUTRO', finalidade: 'CONVOCACAO', configuracao: {
-          ...config, vinculo_reuniao: 'OBRIGATORIO', composicao_padrao: camposPagina([nome, numero, pauta]),
+          ...config, vinculo_reuniao: 'OBRIGATORIO', composicao_padrao: camposPagina([nome, numero, pauta, previsto, modalidade]),
         } }).expect(201)).body;
       const dados = { ...await planejamento(contexto_id), restrito: false, modalidade: 'REGULAR', data, local: local.descritivo,
         ...(contexto_id === conselho && { situacao: 'AGENDADA' }), horario_previsto: '15:00',
@@ -1387,11 +1388,13 @@ integracao('E09 – referências documentais', () => {
         fundamento_quorum: 'Cadastro', resultado: '', participantes: [], pauta: 'Orçamento' };
       const reuniao = (await http('post', '/secretaria/reunioes').send({ contexto_id, local_id: cadastro.id, dados, idempotencia: randomUUID() }).expect(201)).body;
       const versao = { modelo_versao_id: modelo.versao_id, reuniao_id: reuniao.id, assunto: 'Edital de teste', data_documento: data,
-        conteudo: { teor: '', composicao: camposPagina([nome, numero, pauta]), campos: {}, anexos: [], arrolados: [{ pessoa_id: pessoa, papeis: ['SECRETARIO'], assina: true,
+        conteudo: { teor: '', composicao: camposPagina([nome, numero, pauta, previsto, modalidade]), campos: {}, anexos: [], arrolados: [{ pessoa_id: pessoa, papeis: ['SECRETARIO'], assina: true,
           obrigatorio: true, responsavel: true, fundamento: 'Designação' }] } };
       const preparacao = await http('post', '/secretaria/contextos/' + contexto_id + '/previa-fontes', ator)
         .send({ versao, restrito: false, acao: 'criar' }).expect(201);
       expect(preparacao.body.valores[numero].valor).toBe('10');
+      expect(preparacao.body.valores[previsto]).toMatchObject({ valor: 'Salão antigo', origem: { origem_local: 'cadastro_previsto' } });
+      expect(preparacao.body.valores[modalidade]).toMatchObject({ valor: 'Presencial', origem: { cadastro: 'reuniao', registro_id: reuniao.id } });
       const doc = (await http('post', '/secretaria/documentos', ator).send({ contexto_id, restrito: false, idempotencia: randomUUID(), versao }).expect(201)).body;
       return { url: '/secretaria/documentos/' + doc.id, doc, reuniao, modelo, modelos, versao, camposPagina, ator, dados };
     };
@@ -1458,22 +1461,25 @@ integracao('E09 – referências documentais', () => {
     await alterar(4, 'Nova sede', '99');
     const reuniaoUrl = '/secretaria/reunioes/' + reuniao.id;
     expect((await http('get', reuniaoUrl).expect(200)).body.convocacoes[0].agendamento_alterado).toBe(true);
-    const dados = { ...conselhoEdital.dados, situacao: 'EM_ANDAMENTO', pauta: 'Prestação de contas', local_efetivo: 'Videoconferência' };
+    const dados = { ...conselhoEdital.dados, situacao: 'EM_ANDAMENTO', pauta: 'Prestação de contas', local_efetivo: 'Videoconferência', formato: 'Híbrida' };
     const itens_pauta = [{ descricao: dados.pauta, proponente_id: null }];
     await http('patch', reuniaoUrl).send({ revisao: 1, idempotencia: randomUUID(), local_id: cadastro.id, local_efetivo_id: null, dados: { ...dados, itens_pauta } }).expect(200);
     const baseAta = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: modelos.ATA_REUNIAO } });
     const ata = (await http('post', '/secretaria/modelos').send({ publicar: true, contexto_id: conselho, idempotencia: randomUUID(),
       nome: 'Ata com local anunciado e efetivo', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: {
-        ...configuracaoSchema.parse(baseAta.configuracao), composicao_padrao: camposPagina([anunciado, nome, numero, convocada, pauta]),
+        ...configuracaoSchema.parse(baseAta.configuracao), composicao_padrao: camposPagina([anunciado, nome, numero, convocada, pauta, previsto, modalidade]),
         antecedentes: [{ modelo_id: modelo.id, campos: { [anunciado]: nome, [convocada]: pauta } }],
       } }).expect(201)).body;
     const versaoAta = { ...versao, modelo_versao_id: ata.versao_id, motivador_id: origem.id,
-      conteudo: { ...versao.conteudo, composicao: camposPagina([anunciado, nome, numero, convocada, pauta]) } };
+      conteudo: { ...versao.conteudo, composicao: camposPagina([anunciado, nome, numero, convocada, pauta, previsto, modalidade]) } };
     const minuta = (await http('post', '/secretaria/documentos').send({ contexto_id: conselho, restrito: false,
       idempotencia: randomUUID(), versao: versaoAta }).expect(201)).body;
     const valores = (await http('get', '/secretaria/documentos/' + minuta.id).expect(200)).body.versoes[0].conteudo.valores;
     expect(valores[anunciado]).toMatchObject({ valor: 'Salão antigo', origem: { tipo: 'documento_anterior', versao_id: origem.id } });
     expect(valores[nome]).toMatchObject({ valor: 'Videoconferência', origem: { origem_local: 'texto_efetivo' } });
+    expect(valores[previsto]).toMatchObject({ valor: 'Nova sede', origem: { origem_local: 'cadastro_previsto', registro_id: cadastro.id } });
+    expect(valores[modalidade].valor).toBe('Híbrida');
+    expect(origem.conteudo.valores[modalidade].valor).toBe('Presencial');
     expect(valores[numero].valor).toBeNull();
     expect(valores[convocada].valor).toEqual(['Orçamento']);
     expect(valores[pauta].valor).toEqual(['Prestação de contas']);
