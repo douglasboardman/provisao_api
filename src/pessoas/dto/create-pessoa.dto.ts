@@ -3,6 +3,12 @@ import { createZodDto } from 'nestjs-zod';
 import { pessoas_sexo as Sexo, pessoas_estado_civil as EstadoCivil, estados_brasil as Estado } from '@prisma/client';
 import { CpfSchema } from 'src/core/schemas/cpf.schema';
 
+const telefone = z.string().trim()
+  .refine(valor => !valor || (/^[\d\s().-]+$/.test(valor) && /^\d{10,11}$/.test(valor.replace(/\D/g, ''))),
+    'Informe um telefone com DDD e 10 ou 11 dígitos.')
+  .transform(valor => valor.replace(/\D/g, '') || null)
+  .nullish();
+
 export const CreatePessoaSchema = z.object({
   nome_completo: z.string().min(1, 'O nome da pessoa não pode estar vazio.'),
   url_foto: z.string().url('A URL da foto é inválida.').optional(),
@@ -11,7 +17,7 @@ export const CreatePessoaSchema = z.object({
   sexo: z.nativeEnum(Sexo, { error: 'O sexo informado é inválido.' }),
   estado_civil: z.nativeEnum(EstadoCivil, { error: 'O estado civil informado é inválido.' }).optional(),
   email: z.string().email('O email informado é inválido.').optional(),
-  telefone_celular: z.string().optional(),
+  telefone_celular: telefone,
   cep: z.string().optional(),
   logradouro: z.string().optional(),
   numero: z.string().optional(),

@@ -16,7 +16,8 @@ import {
 } from './expedicao-arquivos';
 import { assinaturasDisponiveis } from './expedicao-estado';
 import { livrosDisponiveis, LivrosService } from './livros.service';
-import { imprimirComprovante } from './renderizador';
+import { gerarPdf, imprimirComprovante } from './renderizador';
+import type { FonteTrabalho } from './rascunhos.service';
 import { paginaTextoSchema, notasSemAtribuicao } from './composicao-pagina';
 import { SecretariaBaseService, json } from './secretaria-base.service';
 
@@ -65,6 +66,23 @@ export class ExpedicaoWorkerService {
     });
   }
 
+  private async carimbarViaEletronica(matriz: Buffer, e: Expedicao) {
+    const { renderizacao } = e.versao.fonte_congelada as unknown as { renderizacao: FonteTrabalho };
+    const fuso = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: e.fuso_iana,
+      day: '2-digit', month: '2-digit', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const registro = new Map(e.assinaturas.map((a) => [a.arrolado_id, a.registrada_em]));
+    // Mesma ordem de impressão da matriz, independente da sequência dos aceites.
+    const textos = [...e.versao.arrolados].sort((a, b) => a.pessoa_id.localeCompare(b.pessoa_id)).map((a) => {
+      const data = registro.get(a.id);
+      return data ? `[Assinado digitalmente em ${fuso.format(data).replace(', ', ' ')}]` : null;
+    });
+    const mapa = await gerarPdf(renderizacao.fonte, { marcarLinhas: true });
+    return carimbarPdf(matriz, `VIA ELETRÔNICA EXPEDIDA - VERIFICAÇÃO ${e.codigo_verificacao}`, { mapa, textos });
+  }
+
   private async preparar(e: Expedicao) {
     const composicao = (e.versao.conteudo as { composicao?: { ordem_notas?: unknown } } | null)?.composicao;
     if (composicao?.ordem_notas !== undefined && notasSemAtribuicao(paginaTextoSchema.parse(composicao)).length)
@@ -81,7 +99,7 @@ export class ExpedicaoWorkerService {
     if (!eletronicamente && !e.conferencia) throw new Error('Conferência física ausente.');
     if (e.via) await this.arquivos.storage.readVerified(e.via);
     const faces = eletronicamente
-      ? await carimbarPdf(matriz, `VIA ELETRÔNICA EXPEDIDA - VERIFICAÇÃO ${e.codigo_verificacao}`)
+      ? await this.carimbarViaEletronica(matriz, e)
       : await this.arquivos.storage.readVerified(e.conferencia!.arquivo);
 
     const numero = (e.versao.fonte_congelada as { numero: string }).numero;

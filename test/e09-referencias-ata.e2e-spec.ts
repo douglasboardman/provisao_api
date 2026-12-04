@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ZodValidationPipe } from 'nestjs-zod';
 import { documento_tipo, orgao_tipo } from '@prisma/client';
 import { PDFDocument } from 'pdf-lib';
 import { seedSecretaria } from '../prisma/seed-secretaria';
@@ -212,6 +213,7 @@ integracao('E09 – referências documentais', () => {
       FRONTEND_URL: 'http://localhost:3001',
     });
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
+    app.useGlobalPipes(new ZodValidationPipe());
     await app.init();
     prisma = app.get(PrismaService);
     await prisma.igreja.createMany({
@@ -623,8 +625,12 @@ integracao('E09 – referências documentais', () => {
     await http('post', '/lancamentos', 'tesoureiro')
       .send({ conta_id: acao.conta_id, acao_id: projeto, data_transacao: data, valor: 25, tipo_transacao: 'RECEITA' })
       .expect(201);
-    const atualizado = await http('patch', `/pessoas/${pessoa}`).send({ telefone_celular: '11912345678' }).expect(200);
+    const rotaPessoa = `/pessoas/${pessoa}`;
+    const atualizado = await http('patch', rotaPessoa).send({ telefone_celular: '(11) 91234-5678' }).expect(200);
     expect(atualizado.body.telefone_celular).toBe('11912345678');
+    await http('patch', rotaPessoa).send({ telefone_celular: '(11) 91234' }).expect(400);
+    expect((await http('get', rotaPessoa).expect(200)).body.telefone_celular).toBe('11912345678');
+    expect((await http('patch', rotaPessoa).send({ telefone_celular: null }).expect(200)).body.telefone_celular).toBeNull();
   });
 
   it('atualiza para formalizada após expedição real da versão com resolução sem proponente', async () => {
@@ -729,6 +735,18 @@ integracao('E09 – referências documentais', () => {
       .expect(201);
     expect((await http('get', path).expect(200)).body.situacao).toBe('MINUTA_VINCULADA');
     const rota = '/secretaria/documentos/' + id;
+    const previaEncerramento = (fim: string) => http('post', rota + '/previa-fontes').send({
+      revisao: 1,
+      versao: {
+        modelo_versao_id: versao.modelo_versao_id, reuniao_id: reuniao.body.id, assunto: versao.assunto, data_documento: data,
+        conteudo: { ...versao.conteudo, efetivos: { ...versao.conteudo.efetivos, fim } },
+      },
+    }).expect(201);
+    const futuro = new Date(Date.now() + 86_400_000).toISOString();
+    const bloqueada = await previaEncerramento(futuro);
+    expect(bloqueada.body.destino_pendencia).toBe('encerramento-ata');
+    expect(bloqueada.body.pendencia_leitura).toContain('ainda está no futuro');
+    expect((await previaEncerramento(versao.conteudo.efetivos.fim)).body.pendencia_leitura).toBeNull();
     const conferir = async (revisao: number, acao: 'deliberar' | 'aprovar') =>
       (await http('post', rota + '/conferencia').send({ revisao, acao }).expect(201)).body;
     const deliberar = (revisao: number, conferencia: unknown) => http('post', rota + '/deliberar')

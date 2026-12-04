@@ -59,12 +59,15 @@ integration('E03: configuração de fuso', () => {
     const inicial = await request(app.getHttpServer()).get('/orgaos/gestao/fuso').set('Cookie', adminCookie).expect(200);
     expect(inicial.body.configuracao).toBeNull();
     expect(inicial.body.em_uso_pelos_orgaos).toBe(true);
+    expect(inicial.body.fusos_disponiveis).toEqual(expect.arrayContaining([
+      ...Intl.supportedValuesOf('timeZone'), 'UTC', 'Etc/GMT+12', 'Etc/GMT-14',
+    ]));
     expect(inicial.headers['cache-control']).toBe('private, no-store');
     const relogioInicial = await request(app.getHttpServer()).get('/orgaos/relogio').set('Cookie', gestorCookie).expect(200);
     expect(relogioInicial.body).toMatchObject({ fuso_iana: null, data_no_fuso: null });
     expect(relogioInicial.body.data_operacional).toBe(relogioInicial.body.data_utc);
     expect(relogioInicial.headers['cache-control']).toBe('private, no-store');
-    const dados = { fuso_iana: 'America/Sao_Paulo', autoridade: 'Conselho', evidencia: 'Registro sintético', idempotencia: chave };
+    const dados = { fuso_iana: 'America/Sao_Paulo', idempotencia: chave };
     await patch(gestorCookie).send(dados).expect(403);
     await request(app.getHttpServer()).patch('/orgaos/gestao/fuso').set('Cookie', adminCookie).send(dados).expect(403);
     await patch(adminCookie).send({ ...dados, fuso_iana: 'Fuso/Inexistente' }).expect(400);
@@ -78,14 +81,14 @@ integration('E03: configuração de fuso', () => {
     expect((await request(app.getHttpServer()).get('/orgaos/relogio').set('Cookie', outraCookie).expect(200)).body.fuso_iana).toBeNull();
     await patch(adminCookie).send({ ...dados, fuso_iana: 'UTC' }).expect(409);
     const p = app.get(PrismaService);
-    expect(await p.logs_atividades.count({ where: { igreja_id: igreja, tabela_afetada: 'configuracao_fuso_igreja' } })).toBe(1);
+    expect(await p.logs_atividades.findMany({ where: { igreja_id: igreja, tabela_afetada: 'configuracao_fuso_igreja' },
+      select: { usuario_id: true, dados_novos: true } })).toEqual([{ usuario_id: admin, dados_novos: { fuso_iana: dados.fuso_iana } }]);
     expect((await request(app.getHttpServer()).get('/orgaos/gestao/fuso').set('Cookie', outraCookie).expect(200)).body.configuracao).toBeNull();
     await patch(adminCookie).send({ ...dados, fuso_iana: 'UTC', idempotencia: chaveOutra }).expect(200);
     expect((await patch(adminCookie).send(dados).expect(200)).body).toEqual(primeira.body);
     const atual = await request(app.getHttpServer()).get('/orgaos/gestao/fuso').set('Cookie', adminCookie).expect(200);
     expect(atual.body.configuracao.fuso_iana).toBe('UTC');
     expect(atual.body.em_uso_pelos_orgaos).toBe(true);
-    expect(JSON.stringify(atual.body)).not.toContain('Registro sintético');
   });
 
   it('retenta a transação que esperou uma alteração concorrente de fuso', async () => {
@@ -119,7 +122,7 @@ integration('E03: configuração de fuso', () => {
     const instante = new Date(), utc = dataCivilNoFuso(instante, 'UTC');
     const fuso = ['Pacific/Kiritimati', 'Etc/GMT+12'].find(z => dataCivilNoFuso(instante, z) !== utc)!;
     expect(fuso).toBeDefined();
-    await patch(adminCookie).send({ fuso_iana: fuso, autoridade: 'Conselho', evidencia: 'Teste', idempotencia: randomUUID() }).expect(200);
+    await patch(adminCookie).send({ fuso_iana: fuso, idempotencia: randomUUID() }).expect(200);
     const hojeIgreja = dataCivilNoFuso(new Date(), fuso);
     const url = `/orgaos/gestao/${orgao}/participacoes/incluir`;
     const entrada = { pessoa_id: pessoaParticipante, data_efeito: hojeIgreja, evidencia: 'Teste', idempotencia: randomUUID() };
@@ -137,7 +140,7 @@ integration('E03: configuração de fuso', () => {
     const pronto = new Promise<void>(r => { sinalizar = r; }), continuar = new Promise<void>(r => { liberar = r; });
     const leitura = p.$transaction(async tx => { await hojeDaIgreja(tx, igreja); sinalizar(); await continuar; });
     await pronto;
-    const alteracao = app.get(FusoIgrejaService).registrar(igreja, admin, { fuso_iana: 'UTC', autoridade: 'Conselho', evidencia: 'Teste', idempotencia: randomUUID() }).then(() => { concluido = true; });
+    const alteracao = app.get(FusoIgrejaService).registrar(igreja, admin, { fuso_iana: 'UTC', idempotencia: randomUUID() }).then(() => { concluido = true; });
     try {
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(concluido).toBe(false);

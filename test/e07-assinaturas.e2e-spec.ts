@@ -380,7 +380,7 @@ integration('E07: assinatura e expedição por versão', () => {
     await criar('ELETRONICA', [opcional]);
     const dadosAnexo = Buffer.from('Evidência de homologação à disposição dos signatários.');
     const arquivoId = (await post('/arquivos-privados', gestor).attach('file', dadosAnexo, 'evidencia.txt').expect(201)).body.id;
-    const d = (await criar('ELETRONICA', [vinculado, convidado], true, modelo, [{ arquivo_id: arquivoId, nome: 'evidencia.txt' }]))!;
+    const d = (await criar('ELETRONICA', [vinculado, convidado, opcional], true, modelo, [{ arquivo_id: arquivoId, nome: 'evidencia.txt' }]))!;
     await expect(prisma.documento.update({ where: { id: d.id }, data: { estado: 'EXPEDIDO' } })).rejects.toThrow();
     await get(`${url(d.id)}/assinaturas`, outraConta).expect(404);
     const vinc = d.atual.arrolados.find((a) => a.pessoa_id === vinculado);
@@ -503,6 +503,18 @@ integration('E07: assinatura e expedição por versão', () => {
     expect(pdfTexto(pdf)).toContain('Ofício emitido no editor da Secretaria.');
     expect(pdfTexto(pdf)).toContain(horaLocal);
     expect(pdfTexto(pdf)).toContain('Signatária convidada');
+    const faces = pdfTexto(pdf).split('\f')[0];
+    const registros = await prisma.assinatura_documento.findMany({ where, include: { arrolado: true } });
+    for (const { registrada_em, arrolado } of registros) {
+      const [dia, hora] = new Intl.DateTimeFormat('pt-BR', {
+        dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
+      }).format(registrada_em).split(', ');
+      const nome = (arrolado.retrato as { nome: string }).nome;
+      expect(faces.replace(/\n\s+/g, '\n')).toContain(`[Assinado digitalmente em ${dia} ${hora}]\n${nome}`);
+    }
+    expect(faces.match(/\[Assinado digitalmente em /g)).toHaveLength(2);
+    expect(faces).toContain('Signatário opcional');
+    expect(pdfTexto(bons)).not.toContain('Assinado digitalmente');
     const verificar = () => get(`/assinaturas/verificacao/${final.codigo_verificacao}`);
     expect((await verificar().expect(200)).body).toEqual({
       estado: 'EXPEDIDO',

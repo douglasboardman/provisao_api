@@ -579,7 +579,16 @@ export class DocumentosService {
       if (entrada.conteudo.mesa_ata && !isDeepStrictEqual(consolidados.participantes, dados.participantes) &&
         await tx.documento_versao.count({ where: { igreja_id: a.igreja_id, reuniao_id: r.id, congelado_em: { not: null }, documento: { tipo: 'ATA' } } }))
         throw new ConflictException('A mesa já foi formalizada em outra ata desta reunião. Confira os titulares registrados.');
-      if (Date.parse(consolidados.fim!) > Date.now()) throw new BadRequestException('Confira o encerramento efetivo da ata.');
+      const encerramento = Date.parse(consolidados.fim!);
+      if (encerramento > Date.now()) {
+        const configuracao = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id }, select: { fuso_iana: true } });
+        const fuso = configuracao?.fuso_iana ?? 'UTC';
+        const dataHora = new Intl.DateTimeFormat('pt-BR', { timeZone: fuso, dateStyle: 'short', timeStyle: 'short' }).format(encerramento);
+        throw new BadRequestException({
+          destino: 'encerramento-ata',
+          message: `O encerramento informado para ${dataHora} (${fuso}) ainda está no futuro. Aguarde esse horário ou corrija a data e a hora para refletir o encerramento da reunião.`,
+        });
+      }
       await this.cadastros.conferirConvocacao(tx,a,r.contexto_id,consolidados,r.id,dados);
       const pendencias = pendenciasMesa(consolidados, consolidados.participantes, vinculo || dados.situacao ? entrada.conteudo : undefined);
       pendencias.push(...pendenciasAssinaturasReuniao(config.assinaturas_reuniao, r.participantes, entrada.conteudo));

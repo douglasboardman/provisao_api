@@ -253,14 +253,21 @@ export class AssinaturasService {
   }
 
   async conferirCanaisAta(tx: Tx, igreja: string, pessoas: { pessoa_id: string; retrato: unknown; assina: boolean }[]) {
+    const pendencias: string[] = [];
     for (const p of pessoas.filter(p => p.assina)) {
       const r = p.retrato as { nome: string; email?: string | null };
-      try { await this.identidadeCanal(tx, igreja, p.pessoa_id, normalizarEmail(r.email)); }
+      const email = normalizarEmail(r.email);
+      if (!emailIndividual.safeParse(email).success) {
+        pendencias.push(r.nome + ': informe um e-mail individual válido no cadastro de Pessoas.');
+        continue;
+      }
+      try { await this.identidadeCanal(tx, igreja, p.pessoa_id, email); }
       catch (erro) {
-        if (erro instanceof ConflictException) throw new ConflictException(r.nome + ': ' + erro.message);
-        throw erro;
+        if (!(erro instanceof ConflictException)) throw erro;
+        pendencias.push(r.nome + ': ' + erro.message);
       }
     }
+    if (pendencias.length) throw new ConflictException(pendencias);
   }
 
   revogar(ator: AtorSecretaria, id: string, dados: unknown) {

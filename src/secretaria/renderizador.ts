@@ -6,7 +6,7 @@ import { regiaoHtml } from './pagina-html';
 import type { ComposicaoPagina } from './composicao-pagina';
 import { readFile } from 'fs/promises';
 import { chromium } from 'playwright';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFObjectCopier, PDFRef, StandardFonts } from 'pdf-lib';
 import type { registro_livro_natureza } from '@prisma/client';
 import { z } from 'zod';
 import { conteudoSchema } from './secretaria.dto';
@@ -14,6 +14,7 @@ import type { TipoCampo } from './secretaria.dto';
 import type { resolucoesParaMatriz } from './resolucoes';
 
 type Conteudo = z.infer<typeof conteudoSchema>;
+export const URL_MARCADOR_ASSINATURA = 'https://assinaturas.invalid/linha/';
 export interface FonteRenderizacao {
   tipo: 'ATA' | 'OUTRO'; titulo: string; numero: string; data: string;
   igreja: { nome: string; cidade?: string | null; estado?: string | null; cnpj?: string | null; logradouro?: string | null; numero?: string | null; bairro?: string | null; cep?: string | null; complemento?: string | null };
@@ -243,7 +244,7 @@ async function fontesDocumento(composicao?: ComposicaoPagina) {
   return css.join('');
 }
 
-async function imprimirHtml(documento: string, opcoes: Parameters<import('playwright').Page['pdf']>[0], composicao?: ComposicaoPagina, arquivos: Record<string,string> = {}, notas?: NotasPaginacao) {
+async function imprimirHtml(documento: string, opcoes: Parameters<import('playwright').Page['pdf']>[0], composicao?: ComposicaoPagina, arquivos: Record<string,string> = {}, notas?: NotasPaginacao, marcarLinhas = false) {
   const pagina = composicao?.pagina;
   const html = documento.replace('<style>', '<style>' + await fontesDocumento(composicao));
   const bytesImagens = composicao?.versao_formato === 2 ? Object.values(arquivos).reduce((total, uri) => total + Buffer.byteLength(uri), 0) : 0;
@@ -259,6 +260,17 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
     page.setDefaultTimeout(15000);
     await page.setContent(html, { waitUntil: 'load', timeout: 15000 });
     if (await page.evaluate(() => Array.from(document.images).some(img => !img.naturalWidth))) throw new Error('Não foi possível decodificar uma das imagens.');
+    if (marcarLinhas) {
+      await page.evaluate(prefixo => {
+        document.querySelectorAll<HTMLElement>('.signatario > span').forEach((linha, i) => {
+          linha.style.position = 'relative';
+          const marcador = document.createElement('a');
+          marcador.href = prefixo + i;
+          marcador.style.cssText = 'position:absolute;inset:auto 0 0;height:1px';
+          linha.append(marcador);
+        });
+      }, URL_MARCADOR_ASSINATURA);
+    }
     if (pagina) {
       await page.emulateMedia({ media: 'print' });
       if (composicao?.versao_formato === 2) return await comPrazo(imprimirComposicao(page, composicao, arquivos, imprimirComLimite, notas), 60000);
@@ -290,10 +302,17 @@ async function imprimirHtml(documento: string, opcoes: Parameters<import('playwr
       if (!await page.evaluate(() => ['header','footer'].some(tag => document.querySelector(tag)?.textContent?.trim() || document.querySelector(`${tag} :is(img,table,hr)`)))) return corpo;
       await aplicar(`@page{size:A4;margin:0} body>:not(header):not(footer){display:none}
         header,footer{position:fixed;left:${m.esquerda}cm;right:${m.direita}cm}header{top:${m.superior}cm}footer{bottom:${m.inferior}cm}`);
-      const regioes = await imprimir();
+      const regioes = await PDFDocument.load(await imprimir());
       const pdf = await PDFDocument.load(corpo);
       const [fixas] = await pdf.embedPdf(regioes, [0]);
-      for (const folha of pdf.getPages()) folha.drawPage(fixas);
+      // O PDF incorporado conserva o desenho das regiões fixas. Os marcadores
+      // de assinatura, quando solicitados, também precisam acompanhar as folhas.
+      const copiar = PDFObjectCopier.for(regioes.context, pdf.context);
+      const anotacoes = regioes.getPage(0).node.Annots()?.asArray().filter(ref => ref instanceof PDFRef) ?? [];
+      for (const folha of pdf.getPages()) {
+        folha.drawPage(fixas);
+        for (const ref of anotacoes) folha.node.addAnnot(copiar.copy(ref));
+      }
       return Buffer.from(await pdf.save());
     }
     return await imprimirComLimite(page, opcoes);
@@ -386,7 +405,7 @@ export function aplicarMargensDoLivro(f: FonteRenderizacao): FonteRenderizacao {
   return { ...f, conteudo: { ...f.conteudo, composicao } };
 }
 
-export async function gerarPdf(fonte: FonteRenderizacao): Promise<Buffer> {
+export async function gerarPdf(fonte: FonteRenderizacao, { marcarLinhas = false } = {}): Promise<Buffer> {
   const f = aplicarMargensDoLivro(fonte);
   const margin = f.livro?.perfil === 'CONCILIO_IPB_2025'
     ? { top: '30mm', bottom: '30mm', left: '30mm', right: '30mm' }
@@ -399,7 +418,7 @@ export async function gerarPdf(fonte: FonteRenderizacao): Promise<Buffer> {
   const { html, notas } = comporImpressao(f);
   let pdf = await imprimirHtml(html, f.conteudo.composicao ? { preferCSSPageSize: true } : {
     displayHeaderFooter: true, headerTemplate: header, footerTemplate: rodapeImpressao(f, true), margin,
-  }, f.conteudo.composicao, f.imagens, notas);
+  }, f.conteudo.composicao, f.imagens, notas, marcarLinhas);
   if (pdf.length > 10 * 1024 * 1024) throw new Error('PDF excede o limite.');
   if (f.finalidade === 'RECONSTRUCAO') {
     const copia = await PDFDocument.load(pdf);
