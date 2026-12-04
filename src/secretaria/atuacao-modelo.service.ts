@@ -58,7 +58,7 @@ export function permissoesModelo(regra: Regra, papeis: Set<string>) {
 export class AtuacaoModeloService {
   constructor(private readonly composicao: ComposicaoService) {}
 
-  composicaoDoOrgao(tx: Tx, c: Contexto, dia: string) {
+  composicaoDoOrgao(tx: Tx, c: Pick<Contexto, 'igreja_id' | 'orgao_id'> & { orgao: { tipo: string } | null }, dia: string) {
     return this.composicao.consultarNaTransacao(tx, c.igreja_id, c.orgao?.tipo === 'JUNTA' ? 'JUNTA' : 'CONSELHO', dia, undefined, c.orgao_id ?? undefined);
   }
 

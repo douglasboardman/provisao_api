@@ -5,6 +5,7 @@ import { quorumDoModelo, configuracaoReuniao, validarIntervalo } from './regras-
 import { permissoesAtas } from './sigilo-ata';
 import { contextosDasAtasRestritas, filtroVisibilidadeDocumentos } from './visibilidade-documentos';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
+import { campoDestinatarios, orgaosParaDestinatarios } from './destinatarios';
 import { decidirAcaoModelo, papeisDaConta } from '../autorizacao/politica';
 import { contextoPorExtenso } from './contexto-por-extenso';
 import { ehPapelMesa, conferirVotacao, mesaVigente } from './mesa-assembleia';
@@ -599,6 +600,27 @@ export class SecretariaCadastrosService {
         orderBy: [{ nome_completo: 'asc' }, { id: 'asc' }],
       });
     });
+  }
+
+  opcoesDestinatarios(a: AtorSecretaria, contexto: string, versao: string) {
+    return this.base.prisma.$transaction(async tx => {
+      const modelo = await tx.modelo_documento_versao.findFirst({
+        where: { id: versao, igreja_id: a.igreja_id, contexto_id: contexto }, select: { configuracao: true },
+      });
+      if (!modelo) throw new NotFoundException('Modelo indisponível neste contexto.');
+      await this.base.autorizarModelo(tx, a, contexto, modelo.configuracao, 'editar');
+      const config = dto.validar(dto.configuracaoSchema, modelo.configuracao);
+      const campo = await campoDestinatarios(tx, a.igreja_id, config.definicoes);
+      if (!campo) return { campo_id: null };
+      const conta = await this.base.operador(tx, a);
+      const [pessoas, orgaos] = await Promise.all([
+        tx.pessoas.findMany({ where: { igreja_id: a.igreja_id }, select: { id: true, nome_completo: true },
+          orderBy: [{ nome_completo: 'asc' }, { id: 'asc' }] }),
+        orgaosParaDestinatarios(tx, conta, this.base.atuacao),
+      ]);
+      return { campo_id: campo.id, pessoas: pessoas.map(p => ({ id: p.id, nome: p.nome_completo })),
+        orgaos: orgaos.map(o => ({ id: o.id, nome: o.nome })) };
+    }, { isolationLevel: 'RepeatableRead' });
   }
 
   async cargos(a: AtorSecretaria, contexto: string) {

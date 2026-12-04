@@ -148,7 +148,17 @@ function valorTipado<T extends string, S extends z.ZodType>(tipo: T, item: S) {
 }
 
 // Ausência de valor é null ou lista vazia. Zero e false são respostas preenchidas.
+export const selecaoDestinatariosSchema = z.strictObject({
+  pessoas_ids: z.array(z.uuid()).max(1000),
+  orgaos_ids: z.array(z.uuid()).max(100),
+  textos: z.array(z.string().max(20000)).max(1000).optional(),
+});
+export type SelecaoDestinatarios = z.infer<typeof selecaoDestinatariosSchema>;
+
 export const valoresPaginaSchema = z.record(campoId, z.union([
+  z.strictObject({ tipo: z.literal('texto'), multiplo: z.literal(true),
+    origem: origem.options[0].extend({ destinatarios: selecaoDestinatariosSchema }),
+    ajustado_manualmente: z.boolean(), valor: z.array(z.string().max(20000)).max(1000) }),
   z.strictObject({ tipo: z.literal('texto'), multiplo: z.literal(true),
     origem: origem.options[1].extend({ chave: z.literal('deliberacoes_reuniao') }),
     ajustado_manualmente: z.literal(false), valor: z.array(z.string().max(200000)).max(100) }),

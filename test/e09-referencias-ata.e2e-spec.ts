@@ -1359,6 +1359,64 @@ integracao('E09 – referências documentais', () => {
     expect(await registroSalvo()).toEqual(antesDaRevogacao);
   });
 
+  it('preenche os destinatários com pessoas e integrantes de vários órgãos e preserva a seleção na minuta', async () => {
+    const biblioteca = await prisma.campo_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, codigo: 'DESTINATARIOS' } });
+    const modelos = await seedSecretaria(prisma, igreja, conselho, concedente);
+    const referencia = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: modelos.CORRESPONDENCIA } });
+    const config = configuracaoSchema.parse(referencia.configuracao);
+    const composicao = { ...config.composicao_padrao, corpo: [{ tipo: 'paragrafo', alinhamento: 'esquerda',
+      trechos: [{ tipo: 'campo', campo_id: biblioteca.id, apresentacao: 'lista_numerada' }] }] };
+    const modelo = (await http('post', '/secretaria/modelos').send({ publicar: true, contexto_id: conselho, idempotencia: randomUUID(),
+      nome: 'Convocação com destinatários', tipo: 'OUTRO', finalidade: 'CONVOCACAO', configuracao: {
+        ...config, composicao_padrao: composicao, obrigatorios_biblioteca: [biblioteca.id],
+        atuacao: { ...config.atuacao, criar: ['PRESIDENCIA_CONSELHO'] },
+      },
+    }).expect(201)).body;
+    const primeira = (await contextoOrgao('UNIDADE_MINISTERIAL', 'Grupo A')).orgao;
+    const segunda = (await contextoOrgao('UNIDADE_MINISTERIAL', 'Grupo B')).orgao;
+    const futura = new Date('2026-02-01');
+    await prisma.membro_orgao.createMany({ data: [
+      { igreja_id: igreja, orgao_id: primeira, pessoa_id: pessoa, inicio: dia },
+      { igreja_id: igreja, orgao_id: segunda, pessoa_id: pessoa, inicio: dia },
+      { igreja_id: igreja, orgao_id: segunda, pessoa_id: membro, inicio: dia },
+      { igreja_id: igreja, orgao_id: segunda, pessoa_id: pessoaConselheiro, inicio: futura },
+    ] });
+    const opcoesUrl = '/secretaria/contextos/' + conselho + '/modelos/' + modelo.versao_id + '/destinatarios';
+    const opcoes = (await http('get', opcoesUrl).expect(200)).body;
+    expect(opcoes.campo_id).toBe(biblioteca.id);
+    expect(opcoes.orgaos.map(o => o.id)).toEqual(expect.arrayContaining([primeira, segunda]));
+    expect(opcoes.pessoas.map(p => p.id)).toEqual(expect.arrayContaining([pessoa, membro]));
+    const registro = await prisma.presidencia_conselho.findFirstOrThrow({ where: { igreja_id: igreja, oficial: { pessoa_id: pessoa } } });
+    await prisma.evento_autorizacao.create({ data: { igreja_id: igreja, recurso_id: registro.id, pessoa_id: pessoa,
+      operador_id: concedente, acao: 'PRESIDENCIA_CONFERIDA', fundamento: 'Presidência conferida', dados: {} } });
+    const presidencia = (await http('get', opcoesUrl, 'presidente').expect(200)).body;
+    const conselhoId = (await prisma.contexto_secretaria.findUniqueOrThrow({ where: { id: conselho } })).orgao_id;
+    expect(presidencia.orgaos.map(o => o.id)).toContain(conselhoId);
+    expect(presidencia.orgaos.map(o => o.id)).not.toContain(primeira);
+    await http('get', opcoesUrl, 'secretarioOutra').expect(404);
+
+    const selecao = { pessoas_ids: [pessoa], orgaos_ids: [primeira, segunda], textos: ['Convidado já registrado'] };
+    const versao = (destinatarios = selecao) => ({ modelo_versao_id: modelo.versao_id, data_documento: data, assunto: 'Convocação',
+      conteudo: { composicao, teor: '', campos: {}, anexos: [], arrolados: [], valores: {
+        [biblioteca.id]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual', destinatarios },
+          ajustado_manualmente: true, valor: ['Valor informado pelo navegador'] },
+      } },
+    });
+    const previa = (entrada: ReturnType<typeof versao>, ator = 'gestor') =>
+      http('post', '/secretaria/contextos/' + conselho + '/previa-fontes', ator).send({ versao: entrada, restrito: false, acao: 'criar' });
+    const conferida = (await previa(versao()).expect(201)).body;
+    const valor = ['Membro de teste', 'Membro de teste', 'Convidado já registrado'];
+    expect(conferida.valores[biblioteca.id]).toMatchObject({ valor, origem: { destinatarios: selecao } });
+    expect(conferida.pendencias.some(p => p.campo_id === biblioteca.id)).toBe(false);
+    await previa(versao(), 'presidente').expect(400);
+    await previa(versao({ ...selecao, pessoas_ids: [randomUUID()] })).expect(400);
+    const doc = (await http('post', '/secretaria/documentos').send({
+      contexto_id: conselho, restrito: false, idempotencia: randomUUID(), versao: versao(),
+    }).expect(201)).body;
+    const ficha = (await http('get', '/secretaria/documentos/' + doc.id).expect(200)).body;
+    expect(ficha.versoes[0].conteudo.valores[biblioteca.id]).toMatchObject({ valor, origem: { destinatarios: selecao } });
+  });
+
   it('atualiza o local previsto em dois órgãos e distingue o anúncio expedido da realização', async () => {
     const biblioteca = await prisma.campo_secretaria.findMany({ where: { igreja_id: igreja } });
     const campo = (codigo: string) => biblioteca.find(c => c.codigo === codigo)!.id;

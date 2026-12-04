@@ -23,6 +23,7 @@ import { mesaComRetratos } from './mesa-da-ata';
 import { resolverComparecimento } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao, type PendenciaTramitacao } from './pendencias-tramitacao';
+import { campoDestinatarios, resolverDestinatarios } from './destinatarios';
 import { z } from 'zod';
 import { buscaNumero, contextoDocumental, numeroFormatado, pautaDocumental, selecionarDocumentos, tabelasDocumentais, tituloModeloHistorico } from './selecao-documental';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
@@ -215,6 +216,11 @@ export class DocumentosService {
       planejamento: edital && reuniao ? planejamentoDaReuniao(reuniao) : undefined,
       secretarioLivro: secretarioLivro?.pessoa_id, preparador, convocante: edital ? opcoes.convocante ?? (!anterior && !opcoes.preparar ? preparador : null) : null,
       atualizar: !!v.atualizar_fontes || opcoes.previa,
+      resolverDestinatarios: async (id, selecao) => {
+        const campo = await campoDestinatarios(tx, a.igreja_id, config.definicoes);
+        if (campo?.id !== id) throw new BadRequestException('Use o campo Destinatários da biblioteca para esta seleção.');
+        return resolverDestinatarios(tx, await this.base.operador(tx, a), this.base.atuacao, v.data_documento, id, selecao);
+      },
     }, copiados, numeroPrevia, anterior);
     const arquivos = v.conteudo.anexos.map(p => p.arquivo_id);
     if (arquivos.length > 50) throw new BadRequestException('Até 50 anexos por versão.');

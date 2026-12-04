@@ -131,6 +131,13 @@ export class SecretariaController {
   pessoasParaCampos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string) {
     return this.cadastros.pessoasParaCampos(req.user, id, versao);
   }
+  @ContaComum()
+  @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
+  @Header('Cache-Control', 'private, no-store')
+  @Get('contextos/:id/modelos/:versao/destinatarios')
+  opcoesDestinatarios(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string) {
+    return this.cadastros.opcoesDestinatarios(req.user, id, versao);
+  }
   @OperacaoContextual()
   @Get('contextos/:id/cargos') cargos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) { return this.cadastros.cargos(req.user, id); }
   @Header('Cache-Control', 'private, no-store')

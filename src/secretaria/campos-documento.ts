@@ -8,7 +8,7 @@ import type { livro_atas } from '@prisma/client';
 import { mesaVigente } from './mesa-assembleia';
 import { textosDeliberacoes } from './deliberacoes';
 import { numeroPorExtenso } from '../core/numero-por-extenso';
-import { itensCampo, textoGrupo, ocorrencias, valoresPaginaSchema, type ValoresPagina } from './composicao-pagina';
+import { itensCampo, textoGrupo, ocorrencias, valoresPaginaSchema, type SelecaoDestinatarios, type ValoresPagina } from './composicao-pagina';
 import { camposEndereco, localDoDocumento, type LocalDocumental } from './local-reuniao';
 import { dataCivilNoFuso } from '../orgaos/relogio-igreja';
 import { dataReuniaoPorExtenso, juntarDataReuniaoPorExtenso } from './data-reuniao';
@@ -22,6 +22,7 @@ type Fontes = {
   contexto?: { id: string; nome: string; sigla: string };
   reuniao?: Reuniao; livro?: livro_atas; previsto: boolean; ata?: boolean; planejamento?: string;
   secretarioLivro?: string; preparador?: string | null; convocante?: string | null; atualizar?: boolean;
+  resolverDestinatarios?: (id: string, selecao: SelecaoDestinatarios) => Promise<string[]>;
 };
 type Retrato = { cadastro: string; origem_data?: 'prevista' | 'efetiva'; origem_local?: LocalDocumental['origem']; registro_id?: string; revisao?: number; atualizado_em?: string };
 
@@ -158,6 +159,12 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
       const valor = valores[id];
       if (!valor) continue;
       if (valor.tipo !== d.tipo || valor.multiplo !== d.multiplo || valor.origem.tipo !== 'manual') throw new BadRequestException('Valor incompatível com o campo ' + d.nome + '.');
+      if ('destinatarios' in valor.origem) {
+        if (!fontes.resolverDestinatarios) throw new BadRequestException('Seleção de destinatários indisponível.');
+        const nomes = await fontes.resolverDestinatarios(id, valor.origem.destinatarios);
+        saida[id] = { ...valor, valor: nomes, ajustado_manualmente: true };
+        continue;
+      }
       if ((valor.tipo === 'pessoa' || valor.tipo === 'pessoa_presente') && valor.origem.pessoa_id) {
         const pessoa = valor.origem.pessoa_id;
         const nomeSelecionado = valor.tipo === 'pessoa_presente' ? nomesPresentes.get(pessoa) : pessoasPorId.get(pessoa)?.nome_completo;
