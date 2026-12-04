@@ -481,6 +481,8 @@ integration('E07: assinatura e expedição por versão', () => {
     expect(await app.get(ExpedicaoWorkerService).executarUm()).toBe(true);
     expect(await status(d.id)).toBe('APROVADO');
     await arquivo(d.id, d.base.versao_id, 'final').expect(404);
+    const detalhePendente = (await get(url(d.id), gestor).expect(200)).body;
+    expect(detalhePendente.versoes[0].evidencias).not.toHaveProperty('assinaturas_eletronicas');
     await writeFile(matrixPath, bons);
     await prisma.expedicao_documento.update({ where, data: { executar_apos: new Date(0) } });
     await Promise.all([app.get(ExpedicaoWorkerService).executarUm(), app.get(ExpedicaoWorkerService).executarUm()]);
@@ -505,6 +507,12 @@ integration('E07: assinatura e expedição por versão', () => {
     expect(pdfTexto(pdf)).toContain('Signatária convidada');
     const faces = pdfTexto(pdf).split('\f')[0];
     const registros = await prisma.assinatura_documento.findMany({ where, include: { arrolado: true } });
+    const detalheExpedido = (await get(url(d.id), gestor).expect(200)).body;
+    expect(detalheExpedido.versoes[0].evidencias.assinaturas_eletronicas).toHaveLength(registros.length);
+    expect(detalheExpedido.versoes[0].evidencias.assinaturas_eletronicas).toEqual(expect.arrayContaining(registros.map(a => ({
+      arrolado_id: a.arrolado_id, registrada_em: a.registrada_em.toISOString(),
+    }))));
+    await get(url(d.id), outraConta).expect(404);
     for (const { registrada_em, arrolado } of registros) {
       const [dia, hora] = new Intl.DateTimeFormat('pt-BR', {
         dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
@@ -626,6 +634,8 @@ integration('E07: assinatura e expedição por versão', () => {
     await app.get(ExpedicaoWorkerService).executarUm();
     expect(await status(d.id)).toBe('EXPEDIDO');
     expect((await arquivo(d.id, d.base.versao_id, 'scan').expect(200)).body).toEqual(scan);
+    const detalheFisica = (await get(url(d.id), gestor).expect(200)).body;
+    expect(detalheFisica.versoes[0].evidencias).not.toHaveProperty('assinaturas_eletronicas');
     const expedicao = await prisma.expedicao_documento.findFirstOrThrow({ where: { versao_id: d.base.versao_id } });
     const entregas = (artefato: string) => prisma.logs_atividades.count({ where: {
       registro_id: expedicao.arquivo_final_id!, tabela_afetada: 'anexo_documento_consulta', acao: 'DOWNLOAD',

@@ -1200,7 +1200,11 @@ export class DocumentosService {
       }
       const expedicoes = await tx.expedicao_documento.findMany({
         where: { igreja_id: a.igreja_id, versao_id: { in: d.versoes.filter(v => v.congelado_em).map(v => v.id) } },
-        select: { versao_id: true, fuso_iana: true, arquivo_final_id: true, final_sha256: true, conferencia: { select: { arquivo_id: true } } },
+        select: {
+          versao_id: true, fuso_iana: true, arquivo_final_id: true, final_sha256: true, estado: true, modalidade: true,
+          conferencia: { select: { arquivo_id: true } },
+          assinaturas: { where: { metodo: 'ELETRONICA' }, select: { arrolado_id: true, registrada_em: true } },
+        },
       });
       const porVersao = new Map(expedicoes.map(e => [e.versao_id, e]));
       const titulos = await tx.$queryRaw<{ id: string; titulo: string | null }[]>`
@@ -1216,6 +1220,8 @@ export class DocumentosService {
           fuso_iana: expedicao.fuso_iana, via_final: !!expedicao.arquivo_final_id,
           manifesto: !!expedicao.arquivo_final_id && !!expedicao.final_sha256,
           digitalizacao: !!expedicao.conferencia?.arquivo_id,
+          ...(expedicao.estado === 'CONCLUIDA' && expedicao.arquivo_final_id && expedicao.modalidade === 'ELETRONICA'
+            ? { assinaturas_eletronicas: expedicao.assinaturas } : {}),
         };
         if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte)) return { ...versao, descritores, evidencias };
         const { renderizacao: _renderizacao, ...metadados } = fonte;
