@@ -5,7 +5,7 @@ import { composicaoNaTransacao } from '../orgaos/composicao.service';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
 import { consultarRol } from './rol-assembleia';
 import { mesaVigente } from './mesa-assembleia';
-import { quorumDoModelo } from './regras-modelo-reuniao';
+import { quorumDaAta } from './regras-modelo-reuniao';
 import type { ConfiguracaoModelo, ReuniaoInput, VersaoInput } from './secretaria.dto';
 
 type Tx = Prisma.TransactionClient;
@@ -56,6 +56,27 @@ export function sincronizarPresencasDaMesa(registro: VersaoInput['conteudo']['co
   }
 }
 
+// A mesa classifica os participantes da sessão. As classificações externas conservam a ordem original.
+export function classificarPresentesDaMesa(conteudo: VersaoInput['conteudo'], listasModelo: ConfiguracaoModelo['listas_comparecentes'],
+  alteracoes: Record<string, string[]>, elegiveis: Set<string>, presentes: Set<string>) {
+  const permitidas = new Set(listasModelo?.map(lista => lista.id));
+  const registro = conteudo.comparecimento ??= { automatico: false, listas: {} };
+  for (const [id, pessoas] of Object.entries(alteracoes)) {
+    if (!permitidas.has(id) || pessoas.some(p => !elegiveis.has(p) || !presentes.has(p)))
+      throw new BadRequestException('Classifique somente participantes presentes da sessão em listas do modelo.');
+    const anteriores = registro.listas[id] ?? [];
+    const selecionados = new Set(pessoas);
+    const existentes = new Set(anteriores);
+    registro.listas[id] = [...anteriores.filter(p => !elegiveis.has(p) || selecionados.has(p)), ...pessoas.filter(p => !existentes.has(p))];
+  }
+}
+
+export function valorListaComparecentes(registro: VersaoInput['conteudo']['comparecimento'], id: string) {
+  return { tipo: 'texto' as const, multiplo: true as const, ajustado_manualmente: false,
+    origem: { tipo: 'sistema' as const, cadastro: 'comparecimento', chave: 'lista_comparecentes' },
+    valor: (registro?.listas[id] ?? []).flatMap(pessoa => registro?.nomes?.[pessoa] ?? []) };
+}
+
 export function contarComparecentes(listas: Record<string, string[]>, habilitados: Set<string>, pastores: Set<string>, regentes: Set<string>, membros: Set<string>) {
   const presentes = new Set(Object.values(listas).flat());
   const contar = (grupo: Set<string>) => [...grupo].filter(id => presentes.has(id)).length;
@@ -74,7 +95,7 @@ export async function resolverComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, d
   registro.nomes = Object.fromEntries(pessoas.map(p => [p.id, p.nome_completo]));
   if (!registro.automatico) {
     if (conteudo.efetivos) delete conteudo.efetivos.membros_presentes;
-    return;
+    return quorumDaAta(dados, conteudo.efetivos);
   }
 
   const data = new Date(dados.data + 'T00:00:00Z');
@@ -113,8 +134,5 @@ export async function resolverComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, d
     contagens.universo = dados.universo_informado;
   }
   conteudo.efetivos = { ...conteudo.efetivos, ...contagens };
-  const formula = dados.convocacao === 'Segunda' ? regra?.segunda : regra?.primeira;
-  if (regra && formula !== 'Pendente') return quorumDoModelo(dados, contagens);
-  const minimo = conteudo.efetivos.minimo_declarado ?? dados.quorum_minimo;
-  return minimo ? { minimo, atingido: contagens.habilitados_presentes >= minimo } : null;
+  return quorumDaAta(dados, conteudo.efetivos);
 }

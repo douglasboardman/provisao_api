@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { leituraComposicaoSchema, composicaoPaginaV2Schema, type ImagemPaginaV2, type ComposicaoPaginaV2 } from '../../src/secretaria/composicao-pagina';
+import { paginaTextoSchema, composicaoPaginaV2Schema, type ImagemPaginaV2, type ComposicaoPaginaV2 } from '../../src/secretaria/composicao-pagina';
 import { gerarPdf, type FonteRenderizacao } from '../../src/secretaria/renderizador';
 import type { PaginaTextoV2 } from '../../../provisao_frontend/src/api/pagina-v2';
 import { montarFolhas } from './folhas-imagens';
@@ -82,7 +82,7 @@ function criarArquivos() {
 async function executar() {
   await mkdir(pasta, { recursive: true });
   const anterior: FonteRenderizacao = JSON.parse(await readFile(join(amostras, 'pagina-v1.json'), 'utf8'));
-  assert.deepEqual(leituraComposicaoSchema.parse(anterior.conteudo.composicao), anterior.conteudo.composicao);
+  assert.deepEqual(paginaTextoSchema.parse(anterior.conteudo.composicao), anterior.conteudo.composicao);
   await writeFile(join(pasta, 'legado.pdf'), await gerarPdf(anterior));
   execFileSync('pdftoppm', ['-scale-to', '800', '-singlefile', '-png', join(pasta, 'legado.pdf'), join(pasta, 'legado')]);
 

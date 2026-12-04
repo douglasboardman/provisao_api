@@ -9,7 +9,7 @@ import { livro_atas, Prisma, registro_livro, registro_livro_natureza, trabalho_r
 import { PDFDocument, degrees, rgb } from 'pdf-lib';
 import { randomUUID } from 'node:crypto';
 import { PrivateStorageService } from '../private-storage/private-storage.service';
-import { hashAto, transacaoComRetentativa } from '../orgaos/idempotencia';
+import { transacaoComRetentativa } from '../orgaos/idempotencia';
 import { AtorSecretaria, SecretariaBaseService, Tx, json } from './secretaria-base.service';
 import { validar, conteudoSchema, configuracaoSchema, imagensDaEstrutura, politicaLivro } from './secretaria.dto';
 import { FonteRenderizacao, LimiteExpansaoDocumento, gerarPdf, medirPaginasLivro } from './renderizador';
@@ -119,14 +119,8 @@ export class RascunhosService {
 
   private mesmaFonte(medicao: trabalho_renderizacao, fonte: FonteTrabalho) {
     const anterior = medicao.fonte as unknown as FonteTrabalho;
-    if (anterior.impressao && fonte.impressao) {
-      return anterior.impressao.regra === fonte.impressao.regra && anterior.impressao.sha256 === fonte.impressao.sha256;
-    }
-    // Trabalhos anteriores à regra 1 só permitem comparar a fonte completa que guardaram.
-    const comparavel = structuredClone(fonte);
-    delete comparavel.impressao;
-    if (!anterior.fonte.conteudo.regra_resolucao) delete comparavel.fonte.conteudo.regra_resolucao;
-    return hashAto(medicao.fonte as Prisma.JsonObject) === hashAto(json(comparavel) as Prisma.JsonObject);
+    return !!anterior.impressao && !!fonte.impressao &&
+      anterior.impressao.regra === fonte.impressao.regra && anterior.impressao.sha256 === fonte.impressao.sha256;
   }
 
   async enfileirarMedicao(tx: Tx, a: AtorSecretaria, d: Documento, v: Versao, fonte: FonteTrabalho) {
@@ -238,10 +232,7 @@ export class RascunhosService {
 
   private async rascunhoAtual(tx: Tx, versao_id: string, revisao_documento: number, fonte: FonteTrabalho) {
     const where = { versao_id, revisao_documento, finalidade: 'RASCUNHO' };
-    const atual = await tx.trabalho_renderizacao.findFirst({ where: { ...where, chave_fonte: chaveRascunho(fonte) } });
-    if (atual) return atual;
-    const legado = await tx.trabalho_renderizacao.findFirst({ where: { ...where, chave_fonte: '' } });
-    return legado && this.mesmaFonte(legado, fonte) ? legado : null;
+    return tx.trabalho_renderizacao.findFirst({ where: { ...where, chave_fonte: chaveRascunho(fonte) } });
   }
 
   async listar(a: AtorSecretaria, documento: string, resolver: ResolverRascunho) {

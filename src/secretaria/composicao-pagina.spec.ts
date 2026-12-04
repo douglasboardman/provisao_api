@@ -1,7 +1,7 @@
 import { normalizarTextoAta } from './normalizar-texto-ata';
 import { regiaoHtml } from './pagina-html';
 import type { Ocorrencia } from './composicao-pagina';
-import { composicaoPaginaSchema as schema, leituraComposicaoSchema, notasSemAtribuicao, ocorrencias, valoresPaginaSchema } from './composicao-pagina';
+import { composicaoPaginaSchema as schema, paginaTextoSchema, notasSemAtribuicao, ocorrencias, valoresPaginaSchema } from './composicao-pagina';
 import { resolucoesDaEntrada, validarResolucoes } from './resolucoes';
 import { configuracaoSchema, versaoSchema } from './secretaria.dto';
 import { gerarPdf, htmlDocumento, type FonteRenderizacao } from './renderizador';
@@ -92,7 +92,7 @@ describe('entradas e referências das notas de rodapé', () => {
       trechos: i === 17 ? [{ tipo: 'texto', texto: 'LINHA DA REFERENCIA' }, { tipo: 'referencia_nota', nota_id: id }]
         : i === 1 ? [{ tipo: 'texto', texto: 'OUTRA REFERENCIA' }, { tipo: 'referencia_nota', nota_id: outra }]
           : [{ tipo: 'texto', texto: 'Linha ' + i }] }));
-    const composicao = leituraComposicaoSchema.parse({
+    const composicao = paginaTextoSchema.parse({
       ...exemplo, versao_formato: formato, corpo, ordem_notas: [id, outra],
       pagina: { ...pagina, margens_cm: { ...pagina.margens_cm, superior: 9.6, inferior: 9.6 },
         ...(formato === 2 && { altura_minima_cm: { cabecalho: 0, rodape: 0 } }) },
@@ -227,10 +227,10 @@ describe('contrato de leitura do editor dedicado', () => {
     cabecalho: [comImagem({ repeticao: 'primeira' })] };
 
   it('distingue leitura e gravação vigente e conserva as ocorrências ao reabrir', () => {
-    expect(leituraComposicaoSchema.parse(exemplo)).toEqual(exemplo);
-    expect(leituraComposicaoSchema.parse(JSON.parse(JSON.stringify(v2)))).toEqual(v2);
+    expect(paginaTextoSchema.parse(exemplo)).toEqual(exemplo);
+    expect(paginaTextoSchema.parse(JSON.parse(JSON.stringify(v2)))).toEqual(v2);
     expect(schema.safeParse(v2).success).toBe(false);
-    expect(leituraComposicaoSchema.safeParse({ ...v2, versao_formato: 3 }).success).toBe(false);
+    expect(paginaTextoSchema.safeParse({ ...v2, versao_formato: 3 }).success).toBe(false);
   });
 
   it.each([
@@ -240,16 +240,16 @@ describe('contrato de leitura do editor dedicado', () => {
     { cabecalho: [comImagem({ opacidade: 1.5 })] },
     { pagina: { ...v2.pagina, altura_minima_cm: { cabecalho: 20, rodape: 7 } } },
   ])('rejeita medida, repetição, identidade ou geometria inválida', alteracao => {
-    expect(leituraComposicaoSchema.safeParse({ ...v2, ...alteracao }).success).toBe(false);
+    expect(paginaTextoSchema.safeParse({ ...v2, ...alteracao }).success).toBe(false);
   });
   it('aceita dois usos do mesmo arquivo com identidades próprias', () => {
     const outra = comImagem({ ocorrencia_id: '9327fbe6-9a2b-44f1-b2eb-7da57ab5f07c' });
-    expect(leituraComposicaoSchema.safeParse({ ...v2, rodape: [outra] }).success).toBe(true);
+    expect(paginaTextoSchema.safeParse({ ...v2, rodape: [outra] }).success).toBe(true);
   });
   it('preserva a numeração de linhas e exige espaço na margem esquerda', () => {
     const numerada = { ...v2, pagina: { ...v2.pagina, numeracao_linhas: 'continua' } };
-    expect(leituraComposicaoSchema.parse(JSON.parse(JSON.stringify(numerada)))).toEqual(numerada);
-    expect(leituraComposicaoSchema.safeParse({ ...numerada, pagina: { ...numerada.pagina,
+    expect(paginaTextoSchema.parse(JSON.parse(JSON.stringify(numerada)))).toEqual(numerada);
+    expect(paginaTextoSchema.safeParse({ ...numerada, pagina: { ...numerada.pagina,
       margens_cm: { ...numerada.pagina.margens_cm, esquerda: 1 } } }).success).toBe(false);
   });
 });

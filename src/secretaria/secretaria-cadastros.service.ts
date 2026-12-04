@@ -330,17 +330,17 @@ export class SecretariaCadastrosService {
       else if (!definicoes[id] || campo?.manual_do_modelo)
         throw new BadRequestException('O modelo contém campo indisponível na biblioteca da igreja.');
     }
-    for (const uso of usos) {
-      if (uso.preenchimento_manual && definicoes[uso.campo_id].origem !== 'manual')
-        throw new BadRequestException('Escolha um campo de origem manual para preenchimento pelo redator.');
-    }
     for (const uso of usos) if (!definicoes[uso.campo_id].multiplo && (uso.apresentacao !== 'individual' || uso.indice)) throw new BadRequestException('Apresentação incompatível com o campo.');
     for (const id of ids) {
       const anterior = config.definicoes?.[id];
       if (config.origem_visual && ['reuniao', 'mesa'].includes(definicoes[id].mapeamento?.cadastro ?? '') && config.vinculo_reuniao === 'NAO_PERMITE') throw new BadRequestException('O campo ' + definicoes[id].nome + ' exige vínculo com reunião. Ajuste as regras antes de aplicar.');
+      if (anterior?.preenchimento_manual && definicoes[id].origem === 'manual') definicoes[id].preenchimento_manual = true;
       if (anterior && !campoEquivalente(anterior, definicoes[id])) throw new BadRequestException('Campo incompatível: ' + anterior.nome + '. Confira sua definição antes de salvar.');
     }
-    const publicada = { ...config, definicoes };
+    const usados = new Set(usos.map(uso => uso.campo_id));
+    const publicada = { ...config, definicoes, ...(config.obrigatorios_no_texto && {
+      obrigatorios_no_texto: [...new Set(config.obrigatorios_no_texto)].filter(id => usados.has(id) && !config.obrigatorios_biblioteca?.includes(id)),
+    }) };
     await validarEncadeamento(tx, igreja_id, contexto, modelo, publicada);
     return publicada;
   }

@@ -1,13 +1,14 @@
+import { avaliarExigencias } from './exigencias-campos';
 import { BadRequestException } from '@nestjs/common';
 import { comporMesaAta, mesaComRetratos } from './mesa-da-ata';
-import { quorumDoModelo, efetivosAta } from './regras-modelo-reuniao';
+import { quorumDaAta, efetivosAta } from './regras-modelo-reuniao';
 import { ehCampoNumeracao } from './numeracao-campos';
 import { itensCampo, notasSemAtribuicao, ocorrencias, paragrafos, textosPagina } from './composicao-pagina';
 import { reuniaoDadosSchema, validar, cargosDoArrolado, type ConfiguracaoModelo, type ReuniaoInput, type VersaoInput } from './secretaria.dto';
 
 export interface PendenciaTramitacao { destino: string; mensagem: string }
 
-export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoInput['conteudo'], motivador: string | null, totalResolucoes: number, aguardandoNumero = false) {
+export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoInput['conteudo'], motivador: string | null, totalResolucoes: number, { ata = false, aguardandoNumero = false } = {}) {
   const pendencias: PendenciaTramitacao[] = [];
   const mensagens = new Set<string>();
   function incluir(destino: string, mensagem: string) {
@@ -48,13 +49,7 @@ export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoI
   }
   const temCampo = ocorrencias(conteudo.composicao).some(c => seraNumerado(c.campo_id) || itensCampo(c, conteudo.valores).length);
   if (!temCampo && !totalResolucoes && !textos.some(t => t.trim())) incluir('teor', 'Teor obrigatório para encaminhar/aprovar.');
-  for (const id of config.obrigatorios_biblioteca ?? []) {
-    if (!seraNumerado(id) && !itensCampo({ tipo: 'campo', campo_id: id, apresentacao: 'em_linha' }, conteudo.valores).length) {
-      const origem = config.definicoes?.[id]?.origem;
-      const destinos: Record<string, string> = { redator_ata: 'redator-ata', nome_presidente_mesa: 'mesa-PRESIDENTE', nome_secretario_mesa: 'mesa-SECRETARIO' };
-      incluir(destinos[origem ?? ''] ?? 'valor-' + id, 'Campo obrigatório: ' + config.definicoes?.[id]?.nome + '.');
-    }
-  }
+  pendencias.push(...avaliarExigencias(config, conteudo, ata, aguardandoNumero));
   const campos = new Set(config.campos_obrigatorios);
   for (const texto of textos) {
     const padrao = /\{\{([^{}]*)\}\}/g;
@@ -78,23 +73,25 @@ export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoI
 
 export function dadosConsolidadosAta(dados: ReuniaoInput, conteudo: VersaoInput['conteudo']): ReuniaoInput {
   const e = efetivosAta.safeParse(conteudo.efetivos);
-  if (!e.success) throw new BadRequestException('Complete na ata a abertura, o encerramento, o local e as contagens de presença e quórum.');
+  if (!e.success) {
+    const dadosDaSessao = e.error.issues.some(i => !i.path.length || ['inicio', 'fim', 'local'].includes(String(i.path[0])));
+    throw new BadRequestException(dadosDaSessao
+      ? { destino: 'efetivos', message: 'Confira a abertura, o encerramento e o local efetivo da ata.' }
+      : { destino: 'quorum-ata', message: 'Confira as contagens de presença e quórum da ata.' });
+  }
   const efetivos = e.data;
   const participantes = comporMesaAta(dados.participantes, conteudo.mesa_ata, id => ({ pessoa_id: id, presente: true, papeis: [], pode_propor: false }));
   const modelo = dados.modelo_reuniao;
-  const regra = dados.convocacao==='Segunda' ? modelo?.configuracao.segunda : modelo?.configuracao.primeira;
-  const minimo = efetivos.minimo_declarado ?? dados.quorum_minimo;
-  const quorum = modelo && regra!=='Pendente' ? quorumDoModelo(dados, efetivos) :
-    { minimo, atingido: minimo > 0 && efetivos.habilitados_presentes >= minimo };
+  const quorum = quorumDaAta(dados, efetivos);
   if (conteudo.comparecimento) {
     const ids = new Set(Object.values(conteudo.comparecimento.listas).flat());
-    if (ids.size > efetivos.presentes) throw new BadRequestException('A contagem de presentes precisa incluir todos os comparecentes da ata.');
+    if (ids.size > efetivos.presentes) throw new BadRequestException({ destino: 'quorum-ata', message: 'A contagem de presentes precisa incluir todos os comparecentes da ata.' });
     if (participantes.some(p => p.presente && !ids.has(p.pessoa_id)))
-      throw new BadRequestException('Inclua nas listas da ata os participantes registrados como presentes na reunião.');
+      throw new BadRequestException({ destino: 'comparecentes', message: 'Inclua nas listas da ata os participantes registrados como presentes na reunião.' });
   }
   if (efetivos.presentes < participantes.filter(p=>p.presente).length)
-    throw new BadRequestException('O total da lista precisa incluir os participantes registrados como presentes.');
-  if (!quorum?.atingido) throw new BadRequestException('Confira o universo, a composição e o quórum mínimo da convocação.');
+    throw new BadRequestException({ destino: 'quorum-ata', message: 'O total da lista precisa incluir os participantes registrados como presentes.' });
+  if (!quorum?.atingido) throw new BadRequestException({ destino: 'quorum-ata', message: 'Confira o universo, a composição e o quórum mínimo da convocação.' });
   if (['CANCELADA','ADIADA','NAO_INSTALADA'].includes(dados.situacao ?? ''))
     throw new BadRequestException('A situação da reunião é incompatível com a realização registrada na ata.');
   const consolidado: ReuniaoInput = { ...dados, participantes, situacao:'ENCERRADA', inicio: efetivos.inicio, fim: efetivos.fim, total_presentes: efetivos.presentes,

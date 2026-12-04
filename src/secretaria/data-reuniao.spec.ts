@@ -33,7 +33,6 @@ describe('Datas da reunião na ata', () => {
   const mapeamento = { cadastro: 'reuniao', propriedade: 'fim', transformacao: 'data_local' };
   const tx = {
     configuracao_fuso_igreja: { findUnique: async () => ({ fuso_iana: 'America/Sao_Paulo' }) },
-    origem_campo_secretaria: { findMany: async () => [{ chave: origem, ...mapeamento }] },
   } as unknown as Parameters<typeof prepararCampos>[0];
 
   async function resolver(fimAta?: string, fimReuniao?: string, previsto = false, inicioAta?: string) {
@@ -41,8 +40,7 @@ describe('Datas da reunião na ata', () => {
       perfil: 'ATA_PADRAO', contexto: 'ORGAO', motivador: 'OPCIONAL', resolucoes: 'OPCIONAL',
       campos_obrigatorios: [], papeis_obrigatorios: [], cargos_obrigatorios: [],
       definicoes: {
-        [id]: { nome: 'Data efetiva de encerramento da reunião', tipo: 'data', origem, multiplo: false,
-          mapeamento: fimAta ? mapeamento : undefined },
+        [id]: { nome: 'Data efetiva de encerramento da reunião', tipo: 'data', origem, multiplo: false, mapeamento },
         [aberturaId]: { nome: 'Data da reunião por extenso', tipo: 'texto', multiplo: false, origem: 'data_reuniao_por_extenso',
           mapeamento: { cadastro: 'reuniao', propriedade: 'data', transformacao: 'por_extenso' } },
         [encerramentoId]: { nome: 'Data efetiva de encerramento da reunião por extenso', tipo: 'texto', multiplo: false,

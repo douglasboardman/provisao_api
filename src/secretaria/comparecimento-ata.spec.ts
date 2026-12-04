@@ -1,4 +1,5 @@
-import { contarComparecentes, sincronizarPresencasDaMesa } from './comparecimento-ata';
+import type { VersaoInput } from './secretaria.dto';
+import { classificarPresentesDaMesa, contarComparecentes, sincronizarPresencasDaMesa } from './comparecimento-ata';
 import { calcularQuorum } from './regras-modelo-reuniao';
 
 describe('comparecimento da ata', () => {
@@ -15,6 +16,18 @@ describe('comparecimento da ata', () => {
     listas.geral.push('regente2');
     const depois = contarComparecentes(listas, habilitados, pastores, regentes, membros);
     expect(calcularQuorum('Composição e maioria absoluta', depois)).toEqual({ minimo: 3, atingido: true });
+  });
+
+  it('permite à mesa classificar seus presentes e preserva a filiação e a ordem das pessoas externas', () => {
+    const conteudo: VersaoInput['conteudo'] = { teor: '', campos: {}, anexos: [], arrolados: [],
+      comparecimento: { automatico: true, listas: { geral: ['ana'], convidados: ['externo', 'ana', 'outro'] } } };
+    const alterar = (id: string, ids: string[]) => classificarPresentesDaMesa(conteudo, [{ id: 'convidados', nome: 'Convidados' }],
+      { [id]: ids }, new Set(['ana', 'beto', 'ausente']), new Set(['ana', 'beto']));
+    alterar('convidados', ['beto']);
+    expect(conteudo.comparecimento?.listas).toEqual({ geral: ['ana'], convidados: ['externo', 'outro', 'beto'] });
+    expect(() => alterar('desconhecida', [])).toThrow('Classifique somente');
+    expect(() => alterar('convidados', ['ausente'])).toThrow('Classifique somente');
+    expect(() => alterar('convidados', ['externo'])).toThrow('Classifique somente');
   });
 
   it('atualiza as listas pela mesa mantendo a classificação de quem continua presente', () => {

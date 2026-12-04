@@ -1,4 +1,4 @@
-import { configuracaoSchema } from '../src/secretaria/secretaria.dto';
+import { conteudoSchema, configuracaoSchema } from '../src/secretaria/secretaria.dto';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
@@ -152,7 +152,10 @@ integracao('E09 – referências documentais', () => {
   ): Promise<Ata> {
     const m = await prisma.modelo_documento.create({ data: { contexto_id, igreja_id, nome: randomUUID() } });
     const mv = await prisma.modelo_documento_versao.create({
-      data: { contexto_id, igreja_id, modelo_id: m.id, numero: 1, tipo, finalidade: 'TESTE', configuracao: {} },
+      data: { contexto_id, igreja_id, modelo_id: m.id, numero: 1, tipo, finalidade: 'TESTE', configuracao: {
+        perfil: 'TESTE', contexto: contexto_id === assembleia ? 'ASSEMBLEIA_GERAL' : 'ORGAO', motivador: 'OPCIONAL', resolucoes: 'OPCIONAL',
+        campos_obrigatorios: [], cargos_obrigatorios: [], papeis_obrigatorios: [],
+      } },
     });
     const d = await prisma.documento.create({
       data: { contexto_id, igreja_id, tipo, restrito, perfil: randomUUID(), numero: 1234, ano: 2026, sigla: 'E09' },
@@ -166,7 +169,7 @@ integracao('E09 – referências documentais', () => {
         modelo_versao_id: mv.id,
         assunto: 'Reunião de teste',
         data_documento: dia,
-        conteudo: {},
+        conteudo: { campos: {}, teor: '', arrolados: [], anexos: [] },
       },
     });
     return { documento: d.id, versao: v.id };
@@ -894,6 +897,64 @@ integracao('E09 – referências documentais', () => {
     expect((await http('get', '/secretaria/documentos/' + doc.id)).body.versoes[0].modelo_versao_id).toBe(v1);
   });
 
+  it('preserva a fonte de cada campo ao publicar, reabrir e republicar o modelo', async () => {
+    const iniciais = await seedSecretaria(prisma, igreja, conselho, concedente);
+    const anterior = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: iniciais.CORRESPONDENCIA } });
+    const ata = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: iniciais.ATA_REUNIAO } });
+    const config = configuracaoSchema.parse(ata.configuracao);
+    const biblioteca = await prisma.campo_secretaria.findMany({ where: { igreja_id: igreja } });
+    const campo = (codigo: string) => biblioteca.find(c => c.codigo === codigo)!.id;
+    const manual = campo('MENSAGEM'), recebido = campo('OBSERVACOES'), automatico = campo('LOCAL_REUNIAO');
+    const local = randomUUID(), lista = randomUUID(), nota = randomUUID();
+    const referencia = (campo_id: string) => ({ tipo: 'campo', campo_id, apresentacao: 'individual' });
+    const corpo = [{ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [referencia(local),
+      { ...referencia(manual), italico: true }, referencia(manual), referencia(automatico),
+      { ...referencia(lista), apresentacao: 'em_linha_numerada' }, { tipo: 'referencia_nota', nota_id: nota, campo_ancora_id: lista }] }];
+    const notas = { [nota]: { texto: '', trechos: [referencia(local), { ...referencia(lista), apresentacao: 'lista_numerada' }] } };
+    const configuracao = { ...config, composicao_padrao: { ...config.composicao_padrao, corpo, notas, ordem_notas: [nota] },
+      listas_comparecentes: [{ id: lista, nome: 'Visitantes' }], obrigatorios_biblioteca: [recebido], obrigatorios_no_texto: [local, lista],
+      antecedentes: [{ modelo_id: anterior.modelo_id, campos: { [recebido]: manual } }],
+      definicoes: { [manual]: { ...configuracaoSchema.parse(anterior.configuracao).definicoes![manual], preenchimento_manual: true },
+        [local]: { nome: biblioteca.find(c => c.id === manual)!.nome, origem: 'manual', tipo: 'texto', multiplo: false, manual_do_modelo: true },
+        [lista]: { nome: 'Visitantes', origem: 'manual', tipo: 'texto', multiplo: true, manual_do_modelo: true } } };
+    const dados = { tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao };
+    const modelo = (await http('post', '/secretaria/modelos').send({ ...dados, nome: 'Leitura por versão',
+      contexto_id: conselho, idempotencia: randomUUID() }).expect(201)).body;
+    const url = '/secretaria/modelos/' + modelo.id;
+    const ler = async (usos = true, id = modelo.id) => (await http('get', '/secretaria/modelos?contexto=' + conselho + (usos ? '&incluir_usos=true' : ''))
+      .expect(200)).body.find(m => m.id === id);
+    const esperado = [
+      { campo_id: local, escopo: 'modelo', fonte: { tipo: 'manual', modo: 'redator' }, exigencia: 'no_texto' },
+      { campo_id: manual, escopo: 'biblioteca', fonte: { tipo: 'manual', modo: 'redator' }, exigencia: 'opcional' },
+      { campo_id: automatico, fonte: { tipo: 'sistema', chave: 'local_reuniao' } },
+      { campo_id: lista, escopo: 'modelo', fonte: { tipo: 'comparecimento', lista_id: lista } },
+      { campo_id: recebido, exigencia: 'documento', referencias: [], fonte: { tipo: 'documento_anterior',
+        vinculos: [{ modelo_id: anterior.modelo_id, campo_id: manual }] } },
+    ];
+    const rascunho = (await ler()).rascunho;
+    for (const uso of esperado) expect(rascunho.usos_campos.find(c => c.campo_id === uso.campo_id)).toMatchObject(uso);
+    expect((await ler(false)).rascunho).not.toHaveProperty('usos_campos');
+    await http('post', url + '/publicar').send({ ...dados, revisao: 1, idempotencia: randomUUID() }).expect(201);
+    expect((await ler()).versoes[0].usos_campos).toEqual(rascunho.usos_campos);
+
+    const publicado = await ler();
+    const aberta = (await http('post', url + '/editar').send({ revisao: publicado.revisao, idempotencia: randomUUID() }).expect(201)).body;
+    const reaberto = (await ler()).rascunho;
+    expect(reaberto.usos_campos).toEqual(rascunho.usos_campos);
+    expect(reaberto.usos_campos.find(c => c.campo_id === lista).referencias).toMatchObject([
+      { regiao: 'corpo', ocorrencia: { campo_id: lista, apresentacao: 'em_linha_numerada' } },
+      { regiao: 'nota', nota_id: nota, ocorrencia: { campo_id: lista, apresentacao: 'lista_numerada' } },
+    ]);
+    expect(reaberto.usos_campos.find(c => c.campo_id === local).referencias).toMatchObject([
+      { regiao: 'corpo', ocorrencia: referencia(local) }, { regiao: 'nota', nota_id: nota, ocorrencia: referencia(local) },
+    ]);
+    expect(reaberto.usos_campos.find(c => c.campo_id === manual).referencias).toMatchObject([
+      { ocorrencia: { ...referencia(manual), italico: true } }, { ocorrencia: referencia(manual) },
+    ]);
+    await http('post', url + '/publicar').send({ ...dados, configuracao: reaberto.configuracao, revisao: aberta.revisao, idempotencia: randomUUID() }).expect(201);
+    expect((await ler()).versoes.map(v => v.usos_campos)).toEqual([rascunho.usos_campos, rascunho.usos_campos]);
+  });
+
   it('preenche as duas formas do número no primeiro encaminhamento válido', async () => {
     const campos = await prisma.campo_secretaria.findMany({ where: { igreja_id: igreja, origem: { in: ['numero_documento', 'numero_documento_por_extenso'] } } });
     expect(campos).toHaveLength(2);
@@ -950,7 +1011,7 @@ integracao('E09 – referências documentais', () => {
       universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, fundamento_quorum: 'Cadastro',
       resultado: '', participantes: [], itens_pauta: itens,
     };
-    const criar = (dadosReuniao: typeof dados) => http('post', '/secretaria/reunioes')
+    const criar = (dadosReuniao: Omit<typeof dados, 'participantes'> & { participantes: { pessoa_id: string; presente: boolean; papeis: string[] }[] }) => http('post', '/secretaria/reunioes')
       .send({ contexto_id, idempotencia: randomUUID(), dados: dadosReuniao });
     await criar({ ...dados, itens_pauta: [{ ...itens[0], proponente_id: randomUUID() }] }).expect(400);
     const { body: reuniao } = await criar({ ...dados, itens_pauta: itens.map(i => ({ ...i, descricao: i.descricao + '…?!' })) }).expect(201);
@@ -997,6 +1058,24 @@ integracao('E09 – referências documentais', () => {
       expect(conteudo.efetivos.universo).not.toBe(99);
       expect(conteudo.valores[lista.id].valor).toEqual(['Membro de teste', 'Membro de teste']);
       expect(conteudo.comparecimento.nomes[pessoa]).toBe('Membro de teste');
+      const outra = (await criar({ ...dados, participantes: [{ pessoa_id: membro, presente: true, papeis: ['PARTICIPANTE'] }] }).expect(201)).body;
+      const url = '/secretaria/documentos/' + criada.body.id;
+      const entrada = { modelo_versao_id: definido.body.versao_id, reuniao_id: outra.id, assunto: 'Ata com presenças', data_documento: data,
+        conteudo: { campos: {}, teor: '', anexos: [], arrolados: [], composicao } };
+      const conferir = async (revisao: number, registro?: object) => {
+        const versao = { ...entrada, conteudo: { ...entrada.conteudo, comparecimento: registro } };
+        const previa = (await http('post', url + '/previa-fontes').send({ revisao, versao }).expect(201)).body;
+        await http('patch', url).send({ revisao, idempotencia: randomUUID(), versao: { ...versao, atualizar_fontes: previa.assinatura } }).expect(200);
+        const salva = (await http('get', url).expect(200)).body.versoes.at(-1);
+        expect(salva.conteudo.comparecimento).toEqual(previa.comparecimento);
+        expect(salva.descritores[lista.id]).toEqual({ ...previa.descritores[lista.id], acao: 'consultar' });
+        return previa.comparecimento.listas;
+      };
+      expect(await conferir(1)).toEqual({ geral: [membro] });
+      expect(await conferir(2, { automatico: false, listas: { geral: [], [lista.id]: [pessoa] } })).toEqual({ geral: [], [lista.id]: [pessoa] });
+      expect(await conferir(3)).toEqual({ geral: [], [lista.id]: [pessoa] });
+      expect(await conferir(4, { automatico: false, listas: { [lista.id]: [] } })).toEqual({ geral: [], [lista.id]: [] });
+
     }
   });
 
@@ -1071,14 +1150,10 @@ integracao('E09 – referências documentais', () => {
     const campoRedator = campos.find(c => c.origem === 'redator_ata')!;
     const previa = () => http('post', urlAta + '/previa-fontes').send({ revisao: 1, versao: versaoAta });
     const rascunho = () => http('post', urlAta + '/rascunhos').send({ revisao: 1 });
-    // Simula a mesma minuta escrita pela versão anterior do sistema.
-    expect(salva.regra_resolucao).toBe(1);
-    const { regra_resolucao, ...conteudoAntigo } = salva;
-    await prisma.documento_versao.updateMany({ where: { documento_id: ata.id }, data: { conteudo: conteudoAntigo } });
     const inicial = (await previa().expect(201)).body;
     expect(inicial.apresentacoes).toContainEqual({ campo_id: campoRedator.id, apresentacao: 'individual', itens: ['Membro de teste'] });
     expect(inicial.impressao).toEqual({ regra: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
-    expect((await http('get', urlAta).expect(200)).body.versoes[0].conteudo.regra_resolucao).toBeUndefined();
+    expect((await http('get', urlAta).expect(200)).body.versoes[0].conteudo).toEqual(salva);
     await prisma.pessoas.update({ where: { id: membro }, data: { email: 'editor@example.invalid' } });
     expect((await previa().expect(201)).body.impressao).toEqual(inicial.impressao);
 
@@ -1135,8 +1210,8 @@ integracao('E09 – referências documentais', () => {
     expect(spawnSync('pdftotext', ['-layout', '-', '-'], { input: novoPdf, encoding: 'utf8' }).stdout).toContain('Membro de teste');
     const semRedator = await http('post', urlAta + '/previa-fontes').send({ revisao: 1,
       versao: { ...versaoAta, conteudo: { ...versaoAta.conteudo, redator_ata: null } } }).expect(201);
-    expect(semRedator.body.pendencias).toContainEqual({ campo_id: campoRedator.id,
-      motivo: config.obrigatorios_biblioteca?.includes(campoRedator.id) ? 'obrigatorio_vazio' : 'valor_indisponivel' });
+    expect(semRedator.body.pendencias).toContainEqual(expect.objectContaining({ campo_id: campoRedator.id,
+      motivo: config.obrigatorios_biblioteca?.includes(campoRedator.id) ? 'obrigatorio_vazio' : 'valor_indisponivel' }));
     await http('patch', urlAta).send({ revisao: 1, idempotencia: randomUUID(), versao: { ...versaoAta, atualizar_fontes: inicial.assinatura } }).expect(200);
     expect((await http('get', urlAta).expect(200)).body.versoes[0].conteudo.redator_ata).toEqual(salva.redator_ata);
     await http('patch', urlAta).send({ revisao: 2, idempotencia: randomUUID(),
@@ -1144,7 +1219,7 @@ integracao('E09 – referências documentais', () => {
     expect((await http('get', urlAta).expect(200)).body.versoes[0].conteudo.valores[campoRedator.id].valor).toBeNull();
   });
 
-  it('preserva o autor de uma minuta antiga até a vinculação conferida', async () => {
+  it('obtém o preparador na criação e preserva sua identidade ao editar a minuta', async () => {
     const campo = await prisma.campo_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, origem: 'nome_preparador' } });
     const modelo = await http('post', '/secretaria/modelos').send({
       contexto_id: conselho, nome: 'Carta para identificação de autor', tipo: 'OUTRO', finalidade: 'CARTA', publicar: true, idempotencia: randomUUID(),
@@ -1153,30 +1228,17 @@ integracao('E09 – referências documentais', () => {
         campos_obrigatorios: [], cargos_obrigatorios: [], papeis_obrigatorios: [], obrigatorios_biblioteca: [campo.id],
         atuacao: { criar: ['PRESIDENCIA_CONSELHO'], preparar: [], assinar: [] } },
     }).expect(201);
-    const escopo = { igreja_id: igreja, contexto_id: conselho };
-    const doc = await prisma.documento.create({ data: { ...escopo, tipo: 'OUTRO', perfil: 'CARTA' } });
-    const conteudo = { teor: 'Minuta antiga.', arrolados: [], anexos: [], campos: {},
-      valores: { [campo.id]: { tipo: 'texto', multiplo: false, valor: 'Nome preservado', origem: { tipo: 'sistema', chave: campo.origem }, ajustado_manualmente: false } } };
-    const versao = { modelo_versao_id: modelo.body.versao_id, assunto: 'Carta antiga', conteudo };
-    await prisma.documento_versao.create({ data: { ...escopo, ...versao, documento_id: doc.id, numero: 1, data_documento: dia } });
+    const entrada = { modelo_versao_id: modelo.body.versao_id, assunto: 'Carta', data_documento: data,
+      conteudo: { teor: 'Minuta.', arrolados: [], anexos: [], campos: {} } };
+    const doc = (await http('post', '/secretaria/documentos').send({ contexto_id: conselho, restrito: false,
+      idempotencia: randomUUID(), versao: entrada }).expect(201)).body;
     const url = '/secretaria/documentos/' + doc.id;
-    const entrada = { ...versao, data_documento: data };
-    const conferir = (v: object = {}, revisao = 1) =>
-      http('post', url + '/previa-fontes').send({ revisao, versao: { ...entrada, ...v } }).expect(201);
-    const previa = (await conferir()).body;
-    expect(previa.valores[campo.id]).toMatchObject({ valor: 'Nome preservado', origem: { cadastro: 'legado' } });
-    const vinculo = { vincular_autores: { preparador: pessoa } };
-    const outra = { vincular_autores: { preparador: randomUUID() } };
-    await http('post', url + '/previa-fontes').send({ revisao: 1, versao: { ...entrada, ...outra } }).expect(400);
-    await http('patch', url).send({ revisao: 1, idempotencia: randomUUID(), versao: { ...entrada, ...vinculo } }).expect(409);
-    // Guarda a minuta mantendo o dado de origem incerta antes da decisão de vincular.
-    await http('patch', url).send({ revisao: 1, idempotencia: randomUUID(), versao: { ...entrada, atualizar_fontes: previa.assinatura } }).expect(200);
-    const conferida = (await conferir(vinculo, 2)).body;
-    expect(conferida.valores[campo.id].origem).toMatchObject({ cadastro: 'pessoa', registro_id: pessoa });
-    await http('patch', url).send({ revisao: 2, idempotencia: randomUUID(),
-      versao: { ...entrada, ...vinculo, atualizar_fontes: previa.assinatura } }).expect(409);
-    await http('patch', url).send({ revisao: 2, idempotencia: randomUUID(), versao: { ...entrada, ...vinculo, atualizar_fontes: conferida.assinatura } }).expect(200);
-    expect((await http('get', url).expect(200)).body.versoes[0].conteudo.autores_origem.preparador).toBe(pessoa);
+    const versao = (await http('get', url).expect(200)).body.versoes[0];
+    expect(versao.conteudo.autores_origem.preparador).toBe(pessoa);
+    expect(versao.conteudo.valores[campo.id].origem).toMatchObject({ cadastro: 'pessoa', registro_id: pessoa });
+    const forjada = { ...entrada, conteudo: { ...entrada.conteudo, autores_origem: { preparador: randomUUID(), convocante: null } } };
+    await http('patch', url).send({ revisao: 1, idempotencia: randomUUID(), versao: forjada }).expect(200);
+    expect((await http('get', url).expect(200)).body.versoes[0].conteudo.autores_origem).toEqual(versao.conteudo.autores_origem);
   });
 
   it('resolve os campos de um termo nos formatos de texto e estrutura antes da criação', async () => {
@@ -1200,6 +1262,17 @@ integracao('E09 – referências documentais', () => {
 
   it('resolve a prévia da assembleia pelo convite sem gravar a digitação, e respeita a revogação', async () => {
     const modelos = await seedSecretaria(prisma, igreja, assembleia, concedente);
+    const base = await prisma.modelo_documento_versao.findUniqueOrThrow({ where: { id: modelos.ATA_REUNIAO } });
+    const config = configuracaoSchema.parse(base.configuracao);
+    const lista = { id: randomUUID(), nome: 'Integrantes da mesa' };
+    const comissao = { id: randomUUID(), nome: 'Comissão de leitura' };
+    const campo = await prisma.campo_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, codigo: 'LOCAL_REUNIAO' } });
+    const modelo = await http('post', '/secretaria/modelos').send({ publicar: true, contexto_id: assembleia, idempotencia: randomUUID(),
+      nome: 'Ata com identificação da mesa', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...config,
+        atuacao: { ...config.atuacao!, preparar: ['PRESIDENCIA_CONSELHO'] },
+        listas_comparecentes: [lista, comissao], obrigatorios_biblioteca: [campo.id, lista.id], definicoes: { ...config.definicoes,
+          [comissao.id]: { nome: comissao.nome, tipo: 'texto', origem: 'manual', multiplo: true, manual_do_modelo: true },
+          [lista.id]: { nome: lista.nome, tipo: 'texto', origem: 'manual', multiplo: true, manual_do_modelo: true } } } }).expect(201);
     const escopo = { igreja_id: igreja, contexto_id: assembleia };
     const dados = { data, modalidade: 'AGO', situacao: 'EM_ANDAMENTO', restrito: false, local: 'Sede', local_efetivo: 'Remota',
       participantes: [], pauta: 'Pauta', competencia: 'Sessão', universo_informado: 0, quorum_minimo: 0, quorum_conferido: false, fundamento_quorum: 'Rol', resultado: '' };
@@ -1208,12 +1281,12 @@ integracao('E09 – referências documentais', () => {
       sexo: 'MASCULINO', data_nascimento: dia, email: randomUUID() + '@example.invalid' } });
     const pastor = await prisma.oficial.findFirstOrThrow({ where: { igreja_id: igreja, pessoa_id: pessoa } });
     const mesa = await prisma.mesa_assembleia.create({ data: { ...escopo, reuniao_id: reuniao.id, ordem: 1,
-      presidente_oficial_id: pastor.id, presidente_nome: 'Presidente', secretario_id: secretario.id, secretario_nome: secretario.nome_completo,
+      votantes_confirmados: [pessoa, secretario.id], presidente_oficial_id: pastor.id, presidente_nome: 'Presidente', secretario_id: secretario.id, secretario_nome: secretario.nome_completo,
       motivo: 'PRESIDENCIA_INSTITUCIONAL', fundamento: 'Instalação', vigente_desde: dia, registrada_por: gestor } });
     const documento = await prisma.documento.create({ data: { ...escopo, tipo: 'ATA', perfil: 'GERAL' } });
     const versao = await prisma.documento_versao.create({ data: { ...escopo, documento_id: documento.id, numero: 1,
-      modelo_versao_id: modelos.ATA_REUNIAO, reuniao_id: reuniao.id, assunto: 'Ata', data_documento: dia,
-      conteudo: { teor: 'Texto salvo', campos: {}, anexos: [], arrolados: [{ pessoa_id: secretario.id, papeis: ['SECRETARIO'], assina: true, obrigatorio: true, responsavel: false, fundamento: 'Eleição' }] } } });
+      modelo_versao_id: modelo.body.versao_id, reuniao_id: reuniao.id, assunto: 'Ata', data_documento: dia,
+      conteudo: { teor: 'Texto salvo', comparecimento: { automatico: true, listas: { geral: [secretario.id], [comissao.id]: [pessoaConselheiro, secretario.id] } }, campos: {}, anexos: [], arrolados: [{ pessoa_id: secretario.id, papeis: ['SECRETARIO'], assina: true, obrigatorio: true, responsavel: false, fundamento: 'Eleição' }] } } });
     const token = sha256(Buffer.from(randomUUID()));
     const acesso = await prisma.acesso_assembleia.create({ data: { ...escopo, reuniao_id: reuniao.id, mesa_id: mesa.id,
       versao_id: versao.id, solicitacao: randomUUID(), concedido_por: gestor, email: secretario.email!, hash: sha256(Buffer.from(token)),
@@ -1224,16 +1297,48 @@ integracao('E09 – referências documentais', () => {
     const previa = () => request(app.getHttpServer()).post('/minha-assembleia/previa').query({ acesso: acesso.id }).set('Cookie', cookie)
       .set('Origin', 'http://localhost:3001').set('X-Provisao-Request','1').send({ revisao: 1, revisao_reuniao: 1, teor: 'Texto em digitação', resolucoes: [] });
     await prisma.pessoas.update({ where: { id: secretario.id }, data: { nome_completo: 'Nome documental corrigido' } });
+    const secretaria = (await http('post', '/secretaria/documentos/' + documento.id + '/previa-fontes').send({
+      revisao: 1, versao: { modelo_versao_id: versao.modelo_versao_id, reuniao_id: reuniao.id, assunto: versao.assunto,
+        data_documento: data, conteudo: versao.conteudo } }).expect(201)).body;
+    const mesaPrevia = (await previa().expect(201)).body;
+    expect(mesaPrevia.valores[campo.id]).toEqual(secretaria.valores[campo.id]);
+    expect(mesaPrevia.descritores[lista.id]).toMatchObject({ ...secretaria.descritores[lista.id], acao: 'classificar' });
+    expect(mesaPrevia.pendencias).toEqual(secretaria.pendencias);
+    expect(mesaPrevia).not.toHaveProperty('comparecimento');
     expect((await previa().expect(201)).body.arrolados[secretario.id]).toEqual({ nome: 'Nome documental corrigido', cargos: [] });
     expect((await ficha().expect(200)).body).toMatchObject({ secretario: 'Secretário eleito',
       arrolados_documentais: { [secretario.id]: { nome: 'Nome documental corrigido' } } });
-    const campo = await prisma.campo_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, codigo: 'LOCAL_REUNIAO' } });
     expect((await ficha().expect(200)).body.valores[campo.id].valor).toBe('Remota');
     await prisma.reuniao.update({ where: { id: reuniao.id }, data: { dados: { ...dados, local_efetivo: 'Auditório' } } });
     expect((await previa().expect(201)).body.valores[campo.id].valor).toBe('Auditório');
     expect((await ficha().expect(200)).body).toMatchObject({ revisao: 1, teor: 'Texto salvo' });
+    expect((await previa().expect(201)).body.pendencias).toContainEqual(expect.objectContaining({ campo_id: lista.id, destino: 'valor-' + lista.id }));
+    const presencas = (ids: string[], revisao = 1) => request(app.getHttpServer()).post('/minha-assembleia/presencas').query({ acesso: acesso.id }).set('Cookie', cookie)
+      .set('Origin', 'http://localhost:3001').set('X-Provisao-Request','1').send({ revisao, revisao_reuniao: revisao,
+        universo: 2, minimo: 1, competencia: 'Sessão', fundamento: 'Rol', listas: { [lista.id]: ids, [comissao.id]: [secretario.id] },
+        pessoas: [pessoa, secretario.id].map(id => ({ id, presente: true, arrolado: true, pode_propor: false })) });
+    await presencas([randomUUID()]).expect(400);
+    await presencas([secretario.id]).expect(201);
+    expect((await ficha().expect(200)).body).toMatchObject({ revisao: 2, classificacao_presentes: { [lista.id]: [secretario.id] },
+      valores: { [lista.id]: { valor: ['Nome documental corrigido'], origem: { tipo: 'sistema', cadastro: 'comparecimento' } } } });
+    const registroSalvo = async () => conteudoSchema.parse((await prisma.documento_versao.findUniqueOrThrow({ where: { id: versao.id } })).conteudo);
+    expect(await registroSalvo()).toMatchObject({ comparecimento: { listas: {
+      geral: [secretario.id, pessoa], [lista.id]: [secretario.id], [comissao.id]: [pessoaConselheiro, secretario.id],
+    } }, efetivos: { presentes: 3, habilitados_presentes: 2, universo: 2 } });
+    await presencas([], 2).expect(201);
+    expect(await registroSalvo()).toMatchObject({ comparecimento: { listas: {
+      geral: [secretario.id, pessoa], [lista.id]: [], [comissao.id]: [pessoaConselheiro, secretario.id],
+    } }, efetivos: { presentes: 3, habilitados_presentes: 2 } });
+    const pessoasDaMesa = () => request(app.getHttpServer()).get('/minha-assembleia/pessoas')
+      .query({ acesso: acesso.id, busca: 'Nome documental' }).set('Cookie', cookie);
+    await pessoasDaMesa().expect(200);
+    const antesDaRevogacao = await registroSalvo();
     await prisma.acesso_assembleia.update({ where: { id: acesso.id }, data: { revogado_em: new Date() } });
+    await ficha().expect(403);
     await previa().expect(403);
+    await pessoasDaMesa().expect(403);
+    await presencas([secretario.id], 3).expect(403);
+    expect(await registroSalvo()).toEqual(antesDaRevogacao);
   });
 
   it('atualiza o local previsto em dois órgãos e distingue o anúncio expedido da realização', async () => {

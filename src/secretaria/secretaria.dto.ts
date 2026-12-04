@@ -40,10 +40,12 @@ export const editarCampoSchema = criarCampoSchema.extend({ ...revisao, ativo: z.
 const definicaoCampoModelo = definicaoCampo.extend({
   tipo: z.enum(['texto', 'numero', 'data', 'sim_nao', 'horario', 'pessoa_presente', 'pessoa']),
   manual_do_modelo: z.literal(true).optional(),
+  preenchimento_manual: z.literal(true).optional(),
   mapeamento: z.strictObject({ cadastro: z.string(), propriedade: z.string(), transformacao: z.string().nullable() }).nullable().optional(),
 }).refine(d => d.manual_do_modelo
   ? d.origem === 'manual' && (!d.multiplo || d.tipo === 'texto') && !d.mapeamento && ['texto', 'horario', 'pessoa_presente', 'pessoa'].includes(d.tipo)
-  : ['texto', 'numero', 'data', 'sim_nao'].includes(d.tipo), 'Definição inválida para campo manual do modelo.');
+  : ['texto', 'numero', 'data', 'sim_nao'].includes(d.tipo), 'Definição inválida para campo manual do modelo.')
+  .refine(d => !d.preenchimento_manual || d.origem === 'manual', 'O preenchimento pelo redator exige uma origem manual.');
 const regraAntecedente = z.strictObject({
   modelo_id: z.uuid(),
   // Chave = campo do destino. Valor = campo correspondente no modelo anterior.
@@ -72,6 +74,7 @@ export const configuracaoSchema = z.object({
   tipos_campos: z.record(codigo, tipoCampo).refine(v => Object.keys(v).length <= 50, 'Até 50 campos tipados.').optional(),
   antecedentes: z.array(regraAntecedente).max(30).optional(),
   definicoes: z.record(z.uuid(), definicaoCampoModelo).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
+  obrigatorios_no_texto: z.array(z.uuid()).max(100).optional(),
   estrutura_padrao: estruturaSchema.optional(), composicao_padrao: paginaTextoSchema.optional(),
 }).strict().refine(v => !(v.estrutura_padrao && v.composicao_padrao), 'Escolha uma estrutura para o modelo.')
   .refine(v => Object.entries(v.definicoes ?? {}).every(([id, d]) => {
@@ -145,7 +148,7 @@ export const conteudoSchema = z.object({
   teor: z.string().max(200000), campos: z.record(codigo, z.string().max(10000)).refine(v => Object.values(v).reduce((s, t) => s + t.length, 0) <= 60000 && Object.keys(v).length <= 100, 'Campos excedem o limite permitido.'),
   arrolados: z.array(arrolado).max(1000), anexos: z.array(z.object({ arquivo_id: z.uuid(), nome }).strict()).max(50),
   antecedente: z.strictObject({ versao_id: z.uuid(), identificacao: z.string().max(500) }).optional(),
-  regra_resolucao: z.literal(1).optional(), valores: valoresPaginaSchema.optional(), estrutura: estruturaSchema.optional(), composicao: paginaTextoSchema.optional(),
+  valores: valoresPaginaSchema.optional(), estrutura: estruturaSchema.optional(), composicao: paginaTextoSchema.optional(),
 }).strict().refine(v => !(v.composicao && (v.estrutura || v.teor)), 'A página já contém o texto do documento.');
 export const versaoSchema = z.object({ atualizar_fontes: z.string().length(64).optional(), confirmar_troca_livro: z.boolean().optional(), confirmar_troca_origem: z.boolean().optional(), modelo_versao_id: z.uuid(), livro_id: z.uuid().nullable().optional(), reuniao_id: z.uuid().nullable().default(null), motivador_id: z.uuid().nullable().default(null), assunto: nome, data_documento: dia, conteudo: conteudoSchema, resolucoes: resolucoesSchema.optional() }).strict();
 export const consultaDocumentosSchema = z.strictObject({
@@ -156,10 +159,7 @@ export const consultaDocumentosSchema = z.strictObject({
   estado: z.enum(['EM_EDICAO', 'ENCAMINHADO', 'APROVADO', 'EXPEDIDO', 'ANULADO', 'CANCELADO', 'LEGADA_CONFERIDA']).optional(),
 }).refine(v => !v.de || !v.ate || v.de <= v.ate, 'A data final deve ser igual ou posterior à inicial.');
 export const documentoSchema = z.object({ ...chave, conferencia_abertura: z.string().length(64).optional(), retomar_convocacao: z.boolean().optional(), agendamento: z.strictObject({ local_id: z.uuid(), dados: entradaReuniao }).optional(), acao: z.enum(['criar', 'preparar']).optional(), usar_modelo_vigente: z.literal(true).optional(), contexto_id: z.uuid(), restrito: z.boolean(), versao: versaoSchema }).strict();
-export const revisaoMinutaSchema = versaoSchema.extend({
-  vincular_autores: z.strictObject({ preparador: z.uuid().optional(), convocante: z.uuid().optional() }).optional(),
-});
-export const editarDocumentoSchema = z.object({ ...chave, ...revisao, versao: revisaoMinutaSchema }).strict();
+export const editarDocumentoSchema = z.object({ ...chave, ...revisao, versao: versaoSchema }).strict();
 export const comandoSchema = z.object({ ...chave, ...revisao, autoridade: nome, evidencia: texto }).strict();
 export const modalidadeAssinatura = z.enum(['ELETRONICA', 'FISICA']);
 const sha256Documento = z.string().regex(/^[a-f0-9]{64}$/);
@@ -176,7 +176,7 @@ export function validar<T extends z.ZodType>(schema: T, dados: unknown): z.infer
   return v.data;
 }
 export type ConfiguracaoModelo = z.infer<typeof configuracaoSchema>;
-export type VersaoInput = z.infer<typeof revisaoMinutaSchema>;
+export type VersaoInput = z.infer<typeof versaoSchema>;
 export type ReuniaoInput = z.infer<typeof reuniaoDadosSchema>;
 
 export function imagensDaEstrutura(estrutura?: VersaoInput['conteudo']['estrutura'], pagina?: VersaoInput['conteudo']['composicao']) {

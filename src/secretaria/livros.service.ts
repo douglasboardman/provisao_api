@@ -1,3 +1,4 @@
+import type { CamposAbertura, CamposEncerramento } from './campos-termo';
 import { verificarImagensDasMatrizes } from './sigilo-anexos';
 import { permissoesAtasDaConta } from './sigilo-ata';
 import { selecionarDocumentos, tabelasDocumentais } from './selecao-documental';
@@ -592,7 +593,7 @@ export class LivrosService {
       SERIE_LIVRO: livro.serie,
       MODALIDADE_LIVRO: livro.modalidade === 'ELETRONICO' ? 'eletrônico' : 'para encadernação',
     };
-    if (natureza === 'ABERTURA') return { ...comuns, TITULAR_LIVRO: livro.titular, CAPACIDADE_FOLHAS_LIVRO: String(livro.capacidade_folhas) };
+    if (natureza === 'ABERTURA') return { ...comuns, TITULAR_LIVRO: livro.titular, CAPACIDADE_FOLHAS_LIVRO: String(livro.capacidade_folhas) } satisfies CamposAbertura;
     const registros = await this.registros(tx, livro.id);
     if (registros.some((r) => r.estado === 'RESERVADO' && r.natureza !== 'ENCERRAMENTO'))
       throw new BadRequestException('Há reservas pendentes no inventário.');
@@ -611,7 +612,7 @@ export class LivrosService {
         ? `${numerados[0].posicao_inicio - 1} a ${numerados.at(-1)!.posicao_fim - 1}`
         : 'sem páginas numeradas',
       MOTIVO_ENCERRAMENTO: livro.motivo_encerramento!,
-    };
+    } satisfies CamposEncerramento;
   }
 
   async conferirResponsabilidade(tx: Tx, vinculo: LivroVinculado, entrada: dto.VersaoInput) {

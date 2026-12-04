@@ -8,7 +8,8 @@ import { SecretariaCadastrosService } from './secretaria-cadastros.service';
 import * as dto from './secretaria.dto';
 import { quorumDoModelo } from './regras-modelo-reuniao';
 import { aplicarMesa, conferirVotacao, ehPapelMesa, escopoMesa, incluirOficialMesa, mesaVigente } from './mesa-assembleia';
-import { sincronizarPresencasDaMesa } from './comparecimento-ata';
+import { ocorrencias } from './composicao-pagina';
+import { sincronizarPresencasDaMesa, valorListaComparecentes } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 
 type Reuniao = Awaited<ReturnType<SecretariaCadastrosService['reuniao']>>;
@@ -238,6 +239,10 @@ export class AssembleiasService {
         data_documento: versao.data_documento.toISOString().slice(0,10), conteudo: { ...conteudo, composicao: undefined, valores: {} } };
       await prepararCampos(tx,r.igreja_id,{ ...config, definicoes },entrada,{ reuniao: r, previsto: false },{},null);
       conteudo.valores = { ...conteudo.valores, ...entrada.conteudo.valores };
+      const vinculados = new Set([...ocorrencias(conteudo.composicao).map(uso => uso.campo_id), ...(config.obrigatorios_biblioteca ?? [])]);
+      for (const lista of config.listas_comparecentes ?? []) {
+        if (vinculados.has(lista.id) || conteudo.valores[lista.id]) conteudo.valores[lista.id] = valorListaComparecentes(conteudo.comparecimento, lista.id);
+      }
       const existentes = await tx.arrolado_documento.findMany({ where: { versao_id: versao.id }, select: { pessoa_id: true, papeis: true } });
       const afetados = new Set([mesa.oficial.pessoa_id, mesa.secretario_id, ...existentes.filter(p => p.papeis.some(ehPapelMesa)).map(p => p.pessoa_id)]);
       for (const p of conteudo.arrolados.filter(p => afetados.has(p.pessoa_id))) {

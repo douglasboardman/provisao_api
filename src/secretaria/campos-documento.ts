@@ -1,3 +1,6 @@
+import { descreverCampos } from './descritores-campos';
+import { avaliarExigencias } from './exigencias-campos';
+import { valorListaComparecentes } from './comparecimento-ata';
 import { mesaComRetratos } from './mesa-da-ata';
 import { contextoPorExtenso } from './contexto-por-extenso';
 import { BadRequestException } from '@nestjs/common';
@@ -17,7 +20,7 @@ import type { SecretariaCadastrosService } from './secretaria-cadastros.service'
 type Reuniao = Awaited<ReturnType<SecretariaCadastrosService['reuniao']>>;
 type Fontes = {
   contexto?: { id: string; nome: string; sigla: string };
-  reuniao?: Reuniao; livro?: livro_atas; previsto: boolean; planejamento?: string;
+  reuniao?: Reuniao; livro?: livro_atas; previsto: boolean; ata?: boolean; planejamento?: string;
   secretarioLivro?: string; preparador?: string | null; convocante?: string | null; atualizar?: boolean;
 };
 type Retrato = { cadastro: string; origem_data?: 'prevista' | 'efetiva'; origem_local?: LocalDocumental['origem']; registro_id?: string; revisao?: number; atualizado_em?: string };
@@ -28,10 +31,10 @@ export function camposManuaisDaAta(configuracao: unknown, fonte: unknown) {
   const conteudo = conteudoSchema.safeParse(fonte);
   if (!conteudo.success) return [];
   const campos = new Map<string, { id: string; nome: string; valor: string }>();
-  for (const uso of ocorrencias(conteudo.data.composicao)) {
-    const id = uso.campo_id;
-    const campo = modelo.data.definicoes?.[id];
-    if (!campo || !(campo.manual_do_modelo || uso.preenchimento_manual) || campos.has(id) || conteudo.data.valores?.[id]?.origem.tipo !== 'manual') continue;
+  const descritores = descreverCampos(modelo.data, conteudo.data, conteudo.data.antecedente?.versao_id ?? null, { tipo: 'consulta' });
+  for (const [id, descritor] of Object.entries(descritores)) {
+    if (!descritor.redacao || !descritor.preenchido || !(descritor.no_texto || descritor.obrigatorio)) continue;
+    const campo = modelo.data.definicoes![id];
     const valor = textoGrupo(itensCampo({ tipo: 'campo', campo_id: id, apresentacao: 'em_linha' }, conteudo.data.valores));
     if (valor) campos.set(id, { id, nome: campo.nome, valor });
   }
@@ -47,12 +50,10 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
   fontes: Fontes, copiados: ValoresPagina, numero: number | null, anterior?: { conteudo: unknown; modelo_versao_id: string | null; reuniao_id: string | null }) {
   const definicoes = config.definicoes ?? {};
   const valores = v.conteudo.valores ?? {};
-  v.conteudo.regra_resolucao = 1;
   const usos = ocorrencias(v.conteudo.composicao);
   const usados = new Set(usos.map(uso => uso.campo_id));
   const obrigatorios = new Set(config.obrigatorios_biblioteca);
   if (Object.keys(valores).some(id => !definicoes[id]) || usos.some(c => !definicoes[c.campo_id] ||
-    (c.preenchimento_manual && definicoes[c.campo_id].origem !== 'manual') ||
     (!definicoes[c.campo_id].multiplo && (c.apresentacao !== 'individual' || c.indice)))) {
     throw new BadRequestException('Campo ou apresentação incompatível com a versão do modelo.');
   }
@@ -143,14 +144,11 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     valoresFonte['pessoa.redator_ata.nome'] = redator?.nome_completo;
     v.conteudo.redator_ata.nome = redator?.nome_completo;
   }
-  const semMapa = definidas.filter(d => !d.mapeamento && d.origem !== 'manual').map(d => d.origem);
-  const legados = semMapa.length ? await tx.origem_campo_secretaria.findMany({ where: { chave: { in: semMapa } } }) : [];
   const saida: Record<string, unknown> = {};
   for (const [id,d] of Object.entries(definicoes)) {
     if (d.manual_do_modelo && !usados.has(id) && !obrigatorios.has(id)) continue;
     if (config.listas_comparecentes?.some(l => l.id === id)) {
-      saida[id] = { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' }, ajustado_manualmente: true,
-        valor: (registro?.listas[id] ?? []).flatMap(pessoa => registro?.nomes?.[pessoa] ?? []) };
+      saida[id] = valorListaComparecentes(registro, id);
       continue;
     }
     if (copiados[id]) { saida[id] = copiados[id]; continue; }
@@ -168,7 +166,7 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
       saida[id] = { ...valor, ajustado_manualmente: true };
       continue;
     }
-    const mapa = d.mapeamento ?? legados.find(m => m.chave === d.origem);
+    const mapa = d.mapeamento;
     if (!mapa) throw new BadRequestException('Origem indisponível para o campo ' + d.nome + '.');
     const origem: Retrato = { cadastro: mapa.cadastro };
     if (['reuniao','mesa'].includes(mapa.cadastro) && r) Object.assign(origem, {registro_id: r.id, revisao: r.revisao});
@@ -188,15 +186,6 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     }
     const chave = [mapa.cadastro, mapa.propriedade, mapa.transformacao].filter(Boolean).join('.');
     const valorAtual = valoresFonte[chave];
-    const anterior = salvos?.[id];
-    if (valorAtual == null && !origem.registro_id && anterior?.origem.tipo === 'sistema' &&
-      !anterior.origem.registro_id && anterior.origem.chave === d.origem &&
-      (!salvo?.regra_resolucao || anterior.origem.cadastro === 'legado') &&
-      itensCampo({ tipo: 'campo', campo_id: id, apresentacao: 'em_linha' }, salvos ?? {}).length) {
-      // A versão antiga tinha um valor sem vínculo verificável. Preserva-se sua redação.
-      saida[id] = { ...anterior, origem: { tipo: 'sistema', chave: d.origem, cadastro: 'legado' } };
-      continue;
-    }
     saida[id] = { tipo: d.tipo, multiplo: d.multiplo, valor: valorAtual ?? (d.multiplo ? [] : null),
       origem: { tipo: 'sistema', chave: d.origem, ...(mapa.cadastro !== 'documento' && origem) }, ajustado_manualmente: false };
   }
@@ -207,13 +196,11 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
   const apresentacoes = usos.map(({ campo_id, apresentacao, indice }) => ({ campo_id, apresentacao, indice }));
   const desapareceram = new Set(usos.filter(uso => salvos?.[uso.campo_id] &&
     !itensCampo(uso, valoresResolvidos).length && itensCampo(uso, salvos).length).map(uso => uso.campo_id));
-  const pendencias: { campo_id: string; motivo: 'obrigatorio_vazio' | 'valor_indisponivel' }[] = [];
-  for (const [id, definicao] of Object.entries(definicoes)) {
-    const grupo = { tipo: 'campo', campo_id: id, apresentacao: 'em_linha' } as const;
-    if (obrigatorios.has(id) && !itensCampo(grupo, valoresResolvidos).length) {
-      pendencias.push({ campo_id: id, motivo: 'obrigatorio_vazio' });
-    } else if (definicao.origem !== 'manual' && desapareceram.has(id)) {
-      pendencias.push({ campo_id: id, motivo: 'valor_indisponivel' });
+  const pendencias = avaliarExigencias(config, v.conteudo, !!fontes.ata, numero === null);
+  for (const id of desapareceram) {
+    const campo = definicoes[id];
+    if (campo.origem !== 'manual' && !pendencias.some(p => p.campo_id === id)) {
+      pendencias.push({ campo_id: id, motivo: 'valor_indisponivel', destino: 'valor-' + id, mensagem: 'Valor indisponível: ' + campo.nome + '.' });
     }
   }
   return { valores: valoresResolvidos, apresentacoes, pendencias, data_efetiva_reuniao: diaEfetivo };

@@ -184,10 +184,10 @@ integration('Atuação institucional por modelo', () => {
       acao: 'CARGOS_REGISTRAR', inicio } });
     const modeloAta = await db.modelo_documento.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, nome: 'Deliberação registrada' } });
     const mv = await db.modelo_documento_versao.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, modelo_id: modeloAta.id,
-      numero: 1, tipo: 'ATA', finalidade: 'ATA_CONSELHO', configuracao: {} } });
+      numero: 1, tipo: 'ATA', finalidade: 'ATA_CONSELHO', configuracao: { ...base, perfil: 'TESTE', contexto: 'ORGAO' } } });
     const d = await db.documento.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, tipo: 'ATA', estado: 'APROVADO', perfil: 'TESTE' } });
     const ata = await db.documento_versao.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, documento_id: d.id, numero: 1,
-      modelo_versao_id: mv.id, assunto: 'Eleição e posse', data_documento: new Date(dia), conteudo: { teor: 'Eleição registrada' } } });
+      modelo_versao_id: mv.id, assunto: 'Eleição e posse', data_documento: new Date(dia), conteudo: { teor: 'Eleição registrada', campos: {}, arrolados: [], anexos: [] } } });
     ataCargo = ata.id;
     const dadosCargo = { pessoa_id: pSecretario, data_eleicao: dia, data_posse: dia, termino_previsto: '2029-12-31',
       autoridade: 'Conselho', evidencia: 'Itens 2 e 3 da ata', comprovacao: {
@@ -294,7 +294,7 @@ integration('Atuação institucional por modelo', () => {
     const documento = await db.documento.create({ data: { igreja_id: igreja, contexto_id: contextoConselho,
       tipo: 'ATA', estado: 'APROVADO', perfil: 'TESTE' } });
     await db.documento_versao.create({ data: { igreja_id: igreja, contexto_id: contextoConselho, documento_id: documento.id,
-      numero: 1, assunto: 'Deliberação de teste', conteudo: { teor: 'Teor reservado' },
+      numero: 1, assunto: 'Deliberação de teste', conteudo: { teor: 'Teor reservado', campos: {}, arrolados: [], anexos: [] },
       data_documento: inicio, modelo_versao_id: prova.modelo_versao_id } });
     const semMandato = await operador('Secretário com competência técnica', true);
     await db.competencia_secretaria.create({ data: { igreja_id: igreja, contexto_id: contextoConselho,

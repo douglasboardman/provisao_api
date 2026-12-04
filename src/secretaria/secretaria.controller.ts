@@ -11,6 +11,7 @@ import { RolesGuard } from '../auth/guards/roles/roles.guard';
 import type { AtorSecretaria } from './secretaria-base.service';
 import { ConsultaContextualAtas, OperacaoContextual, SecretariaGuard } from './secretaria.guard';
 import { SecretariaCadastrosService } from './secretaria-cadastros.service';
+import { comUsosCamposModelo } from './usos-campos-modelo';
 import { DocumentosService } from './documentos.service';
 import { PrivateStorageService } from '../private-storage/private-storage.service';
 import { RascunhosService } from './rascunhos.service';
@@ -134,7 +135,12 @@ export class SecretariaController {
   @Get('contextos/:id/cargos') cargos(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) { return this.cadastros.cargos(req.user, id); }
   @Header('Cache-Control', 'private, no-store')
   @OperacaoContextual()
-  @Get('modelos') modelos(@Request() req: RequestSecretaria, @Query('contexto', ParseUUIDPipe) c: string) { return this.cadastros.listarModelos(req.user, c); }
+  @Get('modelos') async modelos(@Request() req: RequestSecretaria, @Query('contexto', ParseUUIDPipe) c: string,
+    @Query('incluir_usos') incluirUsos?: string) {
+    const modelos = await this.cadastros.listarModelos(req.user, c);
+    if (incluirUsos !== 'true') return modelos;
+    return modelos.map(comUsosCamposModelo);
+  }
   @OperacaoContextual()
   @Get('modelos/versoes/:versao/imagens/:arquivo')
   async imagemModelo(@Request() req: RequestSecretaria, @Param('versao', ParseUUIDPipe) versao: string, @Param('arquivo', ParseUUIDPipe) arquivo: string, @Res() res: Response) {

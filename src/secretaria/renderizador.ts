@@ -1,4 +1,4 @@
-import { notasParaImpressao, paragrafos } from './composicao-pagina';
+import { marcadorCampoPorCodigo, notasParaImpressao, paragrafos } from './composicao-pagina';
 import { paginarNotas, estiloParteNota, estiloNotaOrdenada, linhaNotas, type FolhaNotas, type NotasPaginacao } from './paginar-notas';
 import { htmlResolucoes, htmlSignatarios, htmlTermo, textosResolucoesNoCorpo } from './complementos-leitura';
 import { imprimirComposicao } from './imprimir-composicao';
@@ -76,7 +76,7 @@ export function htmlDocumento(f: FonteRenderizacao, previaNaTela = false): strin
 
 function comporHtml(f: FonteRenderizacao, previaNaTela: boolean, contar: (n: number) => void): string {
   const plano = (s: string) => {
-    const resolvido = s.replace(/\{\{([A-Z][A-Z0-9_]{0,79})\}\}/g, (original, chave: string) => {
+    const resolvido = s.replace(marcadorCampoPorCodigo, (original, chave: string) => {
       const valor = campoFormatado(f, chave, original);
       contar(valor.length);
       return valor;

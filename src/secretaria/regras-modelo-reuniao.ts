@@ -59,15 +59,15 @@ const camposEfetivos = z.strictObject({
   regentes_exercicio: quantidade.optional(),
 });
 export const rascunhoEfetivos = camposEfetivos.partial();
-export const efetivosAta = camposEfetivos.refine(
-  (v) =>
-    Date.parse(v.inicio) <= Date.parse(v.fim) &&
+export const efetivosAta = camposEfetivos
+  .refine(v => Date.parse(v.inicio) <= Date.parse(v.fim), { message: 'Confira a abertura e o encerramento da ata.', path: ['fim'] })
+  .refine((v) =>
     v.habilitados_presentes <= v.presentes &&
     (v.membros_presentes ?? 0) <= v.presentes &&
     v.habilitados_presentes <= v.universo &&
     (v.pastores_presentes ?? 0) + (v.regentes_presentes ?? 0) <= v.habilitados_presentes &&
     (v.regentes_presentes ?? 0) <= (v.regentes_exercicio ?? Infinity),
-  'Confira os horários e as contagens da ata.',
+  { message: 'Confira as contagens de presença e quórum.', path: ['presentes'] },
 );
 
 type Contagens = Pick<
@@ -123,6 +123,21 @@ export function quorumDoModelo(
     contagens,
     dados.carater === 'Urgente' && config.natureza !== 'Judicial',
   );
+}
+
+// A prévia e a conferência final usam a mesma regra, mesmo com contagens informadas.
+export function quorumDaAta(
+  dados: Parameters<typeof quorumDoModelo>[0] & { quorum_minimo: number },
+  efetivos?: z.infer<typeof rascunhoEfetivos>,
+) {
+  if (efetivos?.habilitados_presentes === undefined) return null;
+  const { habilitados_presentes, universo } = efetivos;
+  const config = dados.modelo_reuniao?.configuracao;
+  if (config && (dados.convocacao === 'Segunda' ? config.segunda : config.primeira) !== 'Pendente') {
+    return universo === undefined ? null : quorumDoModelo(dados, { ...efetivos, habilitados_presentes, universo });
+  }
+  const minimo = efetivos.minimo_declarado ?? dados.quorum_minimo;
+  return minimo > 0 ? { minimo, atingido: habilitados_presentes >= minimo } : null;
 }
 
 export function validarIntervalo(

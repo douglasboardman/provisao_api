@@ -25,7 +25,7 @@ function exemplo(ata: boolean, teorNota = textoNota): ComposicaoPagina {
     cabecalho: [paragrafo('Secretaria da Assembleia Geral')],
     corpo: ata ? [
       paragrafo('Ata de assembleia ordinária'),
-      { tipo: 'campo', campo_id: campoPauta, apresentacao: 'lista_numerada' },
+      { tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [{ tipo: 'campo', campo_id: campoPauta, apresentacao: 'lista_numerada' }] },
       { ...paragrafo('Deliberação sobre o relatório anual'), trechos: [
         ...paragrafo('Deliberação sobre o relatório anual').trechos,
         { tipo: 'referencia_nota', nota_id: nota },
@@ -125,8 +125,9 @@ function paginar({ entrada, valores }: { entrada: ComposicaoPagina; valores: Rec
     }
   }
   for (const b of entrada.corpo) {
-    if (b.tipo === 'campo' && b.apresentacao === 'lista_numerada') {
-      valores[b.campo_id].forEach((item, i) => {
+    const campo = b.tipo === 'paragrafo' && b.trechos.length === 1 ? b.trechos[0] : undefined;
+    if (campo?.tipo === 'campo' && campo.apresentacao === 'lista_numerada') {
+      valores[campo.campo_id].forEach((item, i) => {
         const linha = document.createElement('p');
         linha.textContent = (i + 1) + '. ' + item;
         inserir(linha, []);

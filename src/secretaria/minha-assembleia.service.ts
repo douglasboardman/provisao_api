@@ -1,3 +1,4 @@
+import { descreverCampos } from './descritores-campos';
 import { bloquearMinuta, registrarEditor } from './sessao-editor-documento';
 import { retratosArrolados, apresentacaoArrolados } from './retratos-arrolados';
 import { Prisma } from '@prisma/client';
@@ -14,7 +15,7 @@ import * as dto from './secretaria.dto';
 import { entradaResolucoes, incluirResolucoes, salvarResolucoes, validarResolucoes } from './resolucoes';
 import { resolucoesSchema } from './resolucoes.dto';
 import { ocorrencias, paginaTextoSchema, valoresPaginaSchema } from './composicao-pagina';
-import { resolverComparecimento, sincronizarPresencasDaMesa } from './comparecimento-ata';
+import { classificarPresentesDaMesa, resolverComparecimento, sincronizarPresencasDaMesa } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 import { quorumDoModelo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao } from './pendencias-tramitacao';
@@ -36,6 +37,7 @@ const edicao = z.strictObject({
 });
 const presenca = z.strictObject({
   ...revisoes,
+  listas: dto.conteudoSchema.shape.comparecimento.unwrap().shape.listas.optional(),
   pessoas: z
     .array(z.strictObject({ id: z.uuid(), presente: z.boolean(), arrolado: z.boolean(), pode_propor: z.boolean() }))
     .max(1000),
@@ -82,7 +84,7 @@ export class MinhaAssembleiaService {
   }
 
   // Os modelos anteriores ao editor de página usam códigos em vez de IDs da biblioteca.
-  private async camposLegadosEditaveis(
+  private async codigosEditaveis(
     tx: Tx,
     igreja: string,
     config: dto.ConfiguracaoModelo,
@@ -143,7 +145,7 @@ export class MinhaAssembleiaService {
       async (tx) => {
         const s = await this.carregar(tx, c);
         const { g, ata, r, doc, dados, config, conteudo } = s;
-        const resolucao = !doc.encaminhado_em ? await this.resolverCampos(tx, s, entradaResolucoes(ata.resolucoes)) : null;
+        const previa = !doc.encaminhado_em ? await this.previaDosCampos(tx, s, entradaResolucoes(ata.resolucoes)) : null;
         const pessoas = new Map(
           ata.arrolados.map((p) => [
             p.pessoa_id,
@@ -182,9 +184,10 @@ export class MinhaAssembleiaService {
           pessoas: [...pessoas.values()].map(p => ({ ...p, direito_voto: Array.isArray(g.mesa.votantes_confirmados) ? g.mesa.votantes_confirmados.includes(p.id) : null })),
           universo: dados.universo_informado,
           minimo: dados.quorum_minimo,
+          regra_quorum: dados.modelo_reuniao?.configuracao[dados.convocacao === 'Segunda' ? 'segunda' : 'primeira'],
           conferir: dados.quorum_conferido,
-          competencia: dados.competencia,
-          fundamento: dados.fundamento_quorum,
+          competencia: dados.modelo_reuniao?.finalidade ?? dados.competencia,
+          fundamento: dados.modelo_reuniao?.configuracao.fundamentacao ?? dados.fundamento_quorum,
           encerrada: !!dados.fim,
           fim: dados.fim,
           encaminhada: !!doc.encaminhado_em,
@@ -196,7 +199,7 @@ export class MinhaAssembleiaService {
           campos: conteudo.campos,
           tipos_campos: config.tipos_campos,
           margens_concilio: ata.livro?.perfil === 'CONCILIO_IPB_2025',
-          arrolados_documentais: resolucao?.previa.arrolados ?? Object.fromEntries(ata.arrolados.map(p => {
+          arrolados_documentais: previa?.arrolados ?? Object.fromEntries(ata.arrolados.map(p => {
             const retrato = p.retrato as { nome: string; cargos?: { nome: string }[]; cargo?: { nome: string } | null };
             return [p.pessoa_id, { nome: retrato.nome, cargos: (retrato.cargos ?? (retrato.cargo ? [retrato.cargo] : [])).map(c => c.nome) }];
           })),
@@ -210,9 +213,12 @@ export class MinhaAssembleiaService {
                 cargos: retrato.cargos?.map((c) => c.nome) ?? (retrato.cargo ? [retrato.cargo.nome] : []),
               };
             }),
-          campos_editaveis: await this.camposLegadosEditaveis(tx, g.igreja_id, config, conteudo),
+          descritores: previa?.descritores ?? descreverCampos(config, conteudo, ata.motivador_id, { tipo: 'consulta' }),
           valores: conteudo.valores,
           definicoes: config.definicoes,
+          listas_comparecentes: config.listas_comparecentes ?? [],
+          classificacao_presentes: Object.fromEntries((config.listas_comparecentes ?? []).map(l => [l.id,
+            (conteudo.comparecimento?.listas[l.id] ?? []).filter(id => pessoas.has(id))])),
           resolucoes: entradaResolucoes(ata.resolucoes),
           politica: config.resolucoes,
           pauta: r.itens_pauta.map((p) => ({ id: p.id, ordem: p.ordem, descricao: p.descricao })),
@@ -265,9 +271,16 @@ export class MinhaAssembleiaService {
     await resolverComparecimento(tx, s.r, contexto.orgao, dto.reuniaoDadosSchema.parse(s.r.dados), config, conteudo);
     const campos = await prepararCampos(tx, g.igreja_id, config, versao, { reuniao: s.r, livro: ata.livro ?? undefined,
       contexto: { id: contexto.id, nome: contexto.orgao?.nome ?? contexto.nome, sigla: contexto.orgao?.sigla ?? contexto.sigla },
-      previsto: false, preparador: conteudo.autores_origem?.preparador, convocante: conteudo.autores_origem?.convocante }, copiados, doc.numero);
+      previsto: false, ata: true, preparador: conteudo.autores_origem?.preparador, convocante: conteudo.autores_origem?.convocante }, copiados, doc.numero);
     const retratos = await retratosArrolados(tx, g.igreja_id, contexto.orgao_id, conteudo.arrolados);
-    return { previa: { ...campos, arrolados: apresentacaoArrolados(retratos) }, retratos };
+    return { campos, retratos };
+  }
+
+  private async previaDosCampos(tx: Tx, s: Awaited<ReturnType<typeof this.carregar>>, rs: z.infer<typeof resolucoesSchema>, permitidos?: string[]) {
+    const { campos, retratos } = await this.resolverCampos(tx, s, rs);
+    const codigosEditaveis = permitidos ?? await this.codigosEditaveis(tx, s.g.igreja_id, s.config, s.conteudo);
+    const descritores = descreverCampos(s.config, s.conteudo, s.ata.motivador_id, { tipo: 'mesa', presencasAbertas: !s.dados.fim, codigosEditaveis });
+    return { ...campos, descritores, arrolados: apresentacaoArrolados(retratos) };
   }
 
   private async atualizarCampos(tx: Tx, s: Awaited<ReturnType<typeof this.carregar>>, rs: z.infer<typeof resolucoesSchema>) {
@@ -317,6 +330,7 @@ export class MinhaAssembleiaService {
     for (const [id, valor] of Object.entries(v.manuais ?? {})) {
       const d = config.definicoes?.[id];
       if (
+        config.listas_comparecentes?.some(lista => lista.id === id) ||
         d?.origem !== 'manual' ||
         valor.origem.tipo !== 'manual' ||
         conteudo.valores?.[id]?.origem.tipo === 'documento_anterior' ||
@@ -326,7 +340,7 @@ export class MinhaAssembleiaService {
         throw new BadRequestException('Campo manual indisponível.');
       (conteudo.valores ??= {})[id] = { ...valor, ajustado_manualmente: true };
     }
-    const permitidos = await this.camposLegadosEditaveis(tx, g.igreja_id, config, conteudo);
+    const permitidos = await this.codigosEditaveis(tx, g.igreja_id, config, conteudo);
     for (const [k, valor] of Object.entries(v.campos ?? {})) {
       if (!permitidos.includes(k)) throw new BadRequestException('Campo indisponível.');
       conteudo.campos[k] = valor;
@@ -349,14 +363,15 @@ export class MinhaAssembleiaService {
       s.dados,
       s.r.itens_pauta,
     );
+    return permitidos;
   }
 
   previa(c: CredencialAssembleia, body: unknown) {
     const v = dto.validar(edicao, body);
     return this.acesso.db.$transaction(async tx => {
       const s = await this.carregar(tx, c);
-      await this.prepararEdicao(tx, s, v);
-      return (await this.resolverCampos(tx, s, v.resolucoes)).previa;
+      const permitidos = await this.prepararEdicao(tx, s, v);
+      return this.previaDosCampos(tx, s, v.resolucoes, permitidos);
     }, { isolationLevel: 'RepeatableRead' });
   }
 
@@ -496,7 +511,11 @@ export class MinhaAssembleiaService {
       await tx.reuniao.update({ where: { id: s.r.id }, data: { dados: json(novos), revisao: { increment: 1 } } });
       await this.cadastros.participantes(tx, g, s.r, novos);
       s.r = await this.cadastros.carregarReuniao(tx, g.igreja_id, g.reuniao_id);
+      if (v.listas && Object.keys(v.listas).length) {
+        classificarPresentesDaMesa(conteudo, s.config.listas_comparecentes, v.listas, new Set(pessoas.keys()), new Set(presentes.map(p => p.id)));
+      }
       sincronizarPresencasDaMesa(conteudo.comparecimento, s.r.participantes);
+      if (v.listas) dto.validar(dto.conteudoSchema.shape.comparecimento, conteudo.comparecimento);
       await this.atualizarCampos(tx, s, rs);
       return this.auditar(tx, g, 'PRESENCAS', v.revisao);
     });
@@ -570,11 +589,11 @@ export class MinhaAssembleiaService {
       }
       const retratos = await this.atualizarCampos(tx, s, entradaResolucoes(ata.resolucoes));
       const pendencias = [
-        ...pendenciasConteudo(config, conteudo, ata.motivador_id, ata.resolucoes.length),
+        ...pendenciasConteudo(config, conteudo, ata.motivador_id, ata.resolucoes.length, { ata: true }),
         ...pendenciasMesa(encerrada, s.r.participantes, conteudo),
         ...pendenciasAssinaturasReuniao(config.assinaturas_reuniao, s.r.participantes, conteudo),
       ];
-      if (pendencias.length) throw new BadRequestException(pendencias[0].mensagem);
+      if (pendencias.length) throw new BadRequestException({ message: pendencias[0].mensagem, destino: pendencias[0].destino });
       await this.cadastros.base.atuacao.conferirAssinaturas(tx, contexto, config.atuacao, {
         data_documento: ata.data_documento.toISOString().slice(0, 10),
         reuniao_id: s.r.id,

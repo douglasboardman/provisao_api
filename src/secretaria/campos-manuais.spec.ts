@@ -1,3 +1,5 @@
+import { descreverCampos } from './descritores-campos';
+import { pendenciasConteudo } from './pendencias-tramitacao';
 import { randomUUID } from 'node:crypto';
 import { camposManuaisDaAta, prepararCampos } from './campos-documento';
 import { itensCampo, valoresPaginaSchema } from './composicao-pagina';
@@ -72,6 +74,13 @@ describe('Campos manuais do modelo', () => {
     expect(itensCampo(ocorrencia, r.valores)).toEqual(['João do cadastro']);
   });
 
+  it('mantém na ficha o campo obrigatório do documento mesmo sem ocorrência no texto', async () => {
+    const { modelo, versao } = dados('pessoa_presente', ana, false);
+    modelo.obrigatorios_biblioteca = [campo];
+    await prepararCampos(tx, igreja, modelo, versao, { previsto: false, reuniao, ata: true }, {}, null);
+    expect(camposManuaisDaAta(modelo, versao.conteudo)).toEqual([{ id: campo, nome: 'Pessoa citada', valor: 'Ana da reunião' }]);
+  });
+
   it('descarta o valor de campo removido do texto e valida formato de hora', async () => {
     const { modelo, versao } = dados('pessoa', joao, false);
     const r = await prepararCampos(tx, igreja, modelo, versao, { previsto: false }, {}, null);
@@ -80,6 +89,79 @@ describe('Campos manuais do modelo', () => {
     const horario = { tipo: 'horario', multiplo: false, origem: { tipo: 'manual' }, ajustado_manualmente: true };
     expect(valoresPaginaSchema.safeParse({ [campo]: { ...horario, valor: '19:30' } }).success).toBe(true);
     expect(valoresPaginaSchema.safeParse({ [campo]: { ...horario, valor: '24:00' } }).success).toBe(false);
+  });
+
+  it('aplica a mesma exigência da prévia à tramitação, mesmo quando o campo aparece só na nota', async () => {
+    const { modelo, versao } = dados('pessoa_presente', ana);
+    const nota = randomUUID();
+    const pagina = versao.conteudo.composicao!;
+    pagina.corpo = [];
+    pagina.notas = { [nota]: { texto: '', trechos: [ocorrencia] } };
+    delete versao.conteudo.valores;
+    const faltas = () => pendenciasConteudo(modelo, versao.conteudo, null, 0, { ata: true })
+      .filter(p => p.destino === 'valor-' + campo);
+    const conferir = async () => (await prepararCampos(tx, igreja, modelo, versao, { previsto: false, ata: true }, {}, null));
+    const descritor = () => descreverCampos(modelo, versao.conteudo, null, { tipo: 'secretaria' })[campo];
+    expect(descritor().exigencia).toBe('opcional');
+    modelo.obrigatorios_no_texto = [campo];
+    const previa = await conferir();
+    expect(descritor().exigencia).toBe('no_texto');
+    expect(previa.pendencias).toEqual(faltas());
+    expect(faltas()).toHaveLength(1);
+    modelo.obrigatorios_no_texto = [];
+    expect(descritor().exigencia).toBe('opcional');
+    expect(faltas()).toEqual([]);
+    modelo.obrigatorios_no_texto = [campo];
+    pagina.notas = {};
+    expect(faltas()).toEqual([]);
+    modelo.obrigatorios_biblioteca = [campo];
+    expect(descritor().exigencia).toBe('documento');
+    expect(faltas()).toHaveLength(1);
+  });
+
+  it('distingue o vínculo opcional em aberto, o preenchimento local e o ajuste de um valor recebido', () => {
+    const { modelo, versao } = dados('pessoa', ana);
+    modelo.definicoes![campo] = { nome: 'Aprovado', tipo: 'sim_nao', origem: 'manual', multiplo: false, preenchimento_manual: true };
+    const origemId = randomUUID(), versaoId = randomUUID();
+    modelo.antecedentes = [{ modelo_id: randomUUID(), campos: { [campo]: origemId } }];
+    versao.conteudo.valores = {};
+    const descrever = (fluxo: Parameters<typeof descreverCampos>[3]) =>
+      descreverCampos(modelo, versao.conteudo, versao.motivador_id, fluxo)[campo];
+    expect(descrever({ tipo: 'secretaria' })).toMatchObject({ fonte: 'documento_anterior', procedencia: 'aguardando_origem',
+      preenchido: false, acao: 'preencher' });
+    versao.conteudo.valores[campo] = { tipo: 'sim_nao', multiplo: false, origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: false };
+    expect(descrever({ tipo: 'secretaria' })).toMatchObject({ procedencia: 'manual', preenchido: true, redacao: true });
+    versao.motivador_id = versaoId;
+    const origem = { tipo: 'documento_anterior', versao_id: versaoId, campo_id: origemId } as const;
+    versao.conteudo.valores[campo] = { tipo: 'sim_nao', multiplo: false, origem, ajustado_manualmente: false, valor: false };
+    expect(descrever({ tipo: 'mesa', presencasAbertas: true, codigosEditaveis: [] })).toMatchObject({ procedencia: 'recebido',
+      origem, preenchido: true, redacao: false, acao: 'consultar' });
+    expect(descrever({ tipo: 'secretaria' }).acao).toBe('ajustar');
+    versao.conteudo.valores[campo].ajustado_manualmente = true;
+    expect(descrever({ tipo: 'consulta' })).toMatchObject({ procedencia: 'recebido_ajustado', origem, acao: 'consultar' });
+  });
+
+  it('apresenta a procedência dos códigos do termo inclusive na ficha da versão', () => {
+    const { modelo, versao } = dados('pessoa', ana);
+    versao.conteudo.campos = { NUMERO_LIVRO: '4', ASSUNTO: '' };
+    versao.conteudo.teor = 'Livro {{NUMERO_LIVRO}}: {{ASSUNTO}}';
+    const minuta = descreverCampos(modelo, versao.conteudo, null, { tipo: 'secretaria' }, 'TERMO_ABERTURA');
+    expect(minuta.NUMERO_LIVRO).toMatchObject({ procedencia: 'sistema', fonte: 'codigo', preenchido: true, obrigatorio: true, acao: 'consultar' });
+    expect(minuta.ASSUNTO).toMatchObject({ procedencia: 'codigo', preenchido: false, no_texto: true, acao: 'preencher' });
+    const ficha = descreverCampos(modelo, versao.conteudo, null, { tipo: 'consulta' }, 'TERMO_ABERTURA');
+    expect(ficha.NUMERO_LIVRO).toEqual(minuta.NUMERO_LIVRO);
+    expect(ficha.ASSUNTO).toEqual({ ...minuta.ASSUNTO, acao: 'consultar' });
+  });
+
+  it('resolve a lista a partir das pessoas mesmo quando uma minuta antiga traz texto manual', async () => {
+    const { modelo, versao } = dados('pessoa_presente', ana);
+    modelo.listas_comparecentes = [{ id: campo, nome: 'Convidados' }];
+    modelo.definicoes![campo] = { nome: 'Convidados', tipo: 'texto', origem: 'manual', multiplo: true, manual_do_modelo: true };
+    versao.conteudo.comparecimento = { automatico: false, listas: { geral: [ana], [campo]: [joao, ana] }, nomes: { [ana]: 'Ana', [joao]: 'João' } };
+    versao.conteudo.valores = { [campo]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: ['Antigo'] } };
+    const resultado = await prepararCampos(tx, igreja, modelo, versao, { previsto: false, ata: true }, {}, null);
+    expect(resultado.valores[campo]).toMatchObject({ origem: { tipo: 'sistema', cadastro: 'comparecimento' }, ajustado_manualmente: false, valor: ['João', 'Ana'] });
+    expect(camposManuaisDaAta(modelo, versao.conteudo)).toContainEqual({ id: campo, nome: 'Convidados', valor: 'João e Ana' });
   });
 
   it('projeta na ficha somente campos preenchidos que permanecem no texto congelado', async () => {
@@ -91,9 +173,8 @@ describe('Campos manuais do modelo', () => {
     expect(camposManuaisDaAta(modelo, conteudo)).toEqual([{ id: campo, nome: 'Pessoa citada', valor: 'Ana da reunião' }]);
     expect(camposManuaisDaAta(modelo, { ...conteudo, composicao: { ...conteudo.composicao, corpo: [] } })).toEqual([]);
     expect(camposManuaisDaAta(modelo, { ...conteudo, valores: {} })).toEqual([]);
-    const biblioteca = { ...modelo, definicoes: { [campo]: { nome: 'Observações', tipo: 'texto', origem: 'manual', multiplo: false } } };
-    const manual = { ...ocorrencia, preenchimento_manual: true };
-    const composicao = { ...conteudo.composicao, corpo: [{ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [manual] }] };
+    const biblioteca = { ...modelo, definicoes: { [campo]: { nome: 'Observações', tipo: 'texto', origem: 'manual', multiplo: false, preenchimento_manual: true } } };
+    const composicao = { ...conteudo.composicao, corpo: [{ tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [ocorrencia] }] };
     const valores = { [campo]: { tipo: 'texto', valor: 'Leitura aprovada', multiplo: false, ajustado_manualmente: true, origem: { tipo: 'manual' } } };
     expect(camposManuaisDaAta(biblioteca, { ...conteudo, composicao, valores })).toEqual([{ id: campo, nome: 'Observações', valor: 'Leitura aprovada' }]);
   });

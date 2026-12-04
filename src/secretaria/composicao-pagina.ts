@@ -13,7 +13,7 @@ const estilo = {
 const campoId = z.uuid();
 const notaId = z.uuid();
 const campo = z.strictObject({
-  tipo: z.literal('campo'), campo_id: campoId, preenchimento_manual: z.literal(true).optional(),
+  tipo: z.literal('campo'), campo_id: campoId,
   apresentacao: z.enum(['individual', 'em_linha', 'em_linha_numerada', 'lista_marcadores', 'lista_numerada']), indice: z.number().int().min(0).max(999).optional(), ...estilo,
 });
 const referencia = z.strictObject({ tipo: z.literal('referencia_nota'), nota_id: notaId, campo_ancora_id: campoId.optional() });
@@ -44,10 +44,7 @@ function blocosComParagrafos<P extends typeof paragrafo | typeof paragrafoComIma
   ] as const;
 }
 
-const bloco = z.discriminatedUnion('tipo', [
-  ...blocosComParagrafos(paragrafo),
-  z.strictObject({ tipo: z.literal('campo'), campo_id: campoId, preenchimento_manual: z.literal(true).optional(), apresentacao: z.enum(['lista_marcadores', 'lista_numerada']) }),
-]);
+const bloco = z.discriminatedUnion('tipo', blocosComParagrafos(paragrafo));
 
 const composicaoBase = z.strictObject({
   versao_formato: z.literal(1),
@@ -125,11 +122,11 @@ function validarComposicao(valor: z.infer<typeof composicaoBase> | z.infer<typeo
 // O leitor aceita as duas gerações. O discriminador mantém o contrato v1 estrito.
 export const composicaoPaginaSchema = composicaoBase.superRefine(validarComposicao);
 export const composicaoPaginaV2Schema = composicaoV2Base.superRefine(validarComposicao);
-export const leituraComposicaoSchema = z.discriminatedUnion('versao_formato', [composicaoPaginaSchema, composicaoPaginaV2Schema]);
+export const paginaTextoSchema = z.discriminatedUnion('versao_formato', [composicaoPaginaSchema, composicaoPaginaV2Schema]);
 export type ComposicaoPaginaV2 = z.infer<typeof composicaoPaginaV2Schema>;
 export type ImagemPaginaV2 = z.infer<typeof imagemPaginaV2Schema>;
 
-export type ComposicaoPagina = z.infer<typeof leituraComposicaoSchema>;
+export type ComposicaoPagina = z.infer<typeof paginaTextoSchema>;
 
 export function notasSemAtribuicao(p?: ComposicaoPagina) {
   if (!p?.ordem_notas?.length) return [];
@@ -170,11 +167,6 @@ export const valoresPaginaSchema = z.record(campoId, z.union([
   JSON.stringify(Object.fromEntries(Object.entries(v).filter(([,c]) => c.origem.tipo !== 'sistema' || c.origem.chave !== 'deliberacoes_reuniao'))).length <= 200000,
   'Os valores dos campos excedem o limite permitido.');
 
-export const paginaTextoSchema = leituraComposicaoSchema.refine(
-  p => [p.cabecalho, p.corpo, p.rodape].every(regiao => regiao.every(b => b.tipo !== 'campo')),
-  'Insira campos dentro de um parágrafo.',
-);
-
 export function paragrafos(blocos: ComposicaoPagina['corpo'][number][]) {
   return blocos.flatMap<z.infer<typeof paragrafoComImagem>>(b => b.tipo === 'paragrafo' ? [b] : b.tipo === 'lista' ? b.itens.flat() : b.tipo === 'tabela' ? b.linhas.flat(2) : []);
 }
@@ -190,11 +182,28 @@ export function textosPagina(p?: ComposicaoPagina) {
 
 export type ValoresPagina = z.infer<typeof valoresPaginaSchema>;
 export type Ocorrencia = z.infer<typeof campo>;
+export const marcadorCampoPorCodigo = /\{\{([A-Z][A-Z0-9_]{0,79})\}\}/g;
+export const regioesPagina = ['cabecalho', 'corpo', 'rodape'] as const;
+export type LocalCampo = { regiao: typeof regioesPagina[number] } | { regiao: 'nota'; nota_id: string };
+type TrechoPagina = z.infer<typeof paragrafoComImagem>['trechos'][number];
+
+export function* trechosPorLocal(p?: ComposicaoPagina): Generator<{ local: LocalCampo; trechos: TrechoPagina[] }> {
+  if (!p) return;
+  for (const regiao of regioesPagina) {
+    const local = { regiao };
+    for (const paragrafo of paragrafos(p[regiao])) yield { local, trechos: paragrafo.trechos };
+  }
+  for (const [nota_id, nota] of Object.entries(p.notas)) {
+    yield { local: { regiao: 'nota', nota_id }, trechos: nota.trechos ?? [{ tipo: 'texto', texto: nota.texto }] };
+  }
+}
+
 export function ocorrencias(p?: ComposicaoPagina): Ocorrencia[] {
-  if (!p) return [];
-  const trechos = [...paragrafos([...p.cabecalho, ...p.corpo, ...p.rodape]).flatMap(b => b.trechos),
-    ...Object.values(p.notas).flatMap(n => n.trechos ?? [])];
-  return trechos.filter(t => t.tipo === 'campo');
+  const campos: Ocorrencia[] = [];
+  for (const { trechos } of trechosPorLocal(p)) {
+    for (const trecho of trechos) if (trecho.tipo === 'campo') campos.push(trecho);
+  }
+  return campos;
 }
 
 export function notasParaImpressao(p: ComposicaoPagina, valores?: ValoresPagina, contar?: (n: number) => void) {

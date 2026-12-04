@@ -1,4 +1,4 @@
-import { itensCampo, textoGrupo, type ValoresPagina, type ComposicaoPagina, type ImagemPaginaV2 } from './composicao-pagina';
+import { marcadorCampoPorCodigo, itensCampo, textoGrupo, type ValoresPagina, type ComposicaoPagina, type ImagemPaginaV2 } from './composicao-pagina';
 
 const alinhar = { esquerda: 'left', direita: 'right', centro: 'center', justificado: 'justify' };
 type Paragrafo = Extract<ComposicaoPagina['corpo'][number], { tipo: 'paragrafo' }>;
@@ -18,7 +18,7 @@ function span(t: Estilo, texto: string, escapar: Escapar) {
 // Um marcador antigo pode atravessar trechos com formatação diferente.
 function textoHtml(trechos: Texto[], resolver: Resolver, escapar: Escapar) {
   const texto = trechos.map(t => t.texto).join('');
-  const campos = [...texto.matchAll(/\{\{([A-Z][A-Z0-9_]{0,79})\}\}/g)];
+  const campos = [...texto.matchAll(marcadorCampoPorCodigo)];
   let inicio = 0, proximo = 0, consumido = 0;
   return trechos.map(t => {
     const fim = inicio + t.texto.length;

@@ -56,7 +56,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     throw new Error('A fila de homologação excedeu 40 trabalhos no cenário.');
   }
   beforeAll(async () => {
-    if (process.env.DATABASE_URL !== 'postgresql://provisao_test:provisao_test@127.0.0.1:55439/provisao_test?schema=public') throw new Error('Exige banco descartável E00.');
+    if (!/^postgresql:\/\/provisao_test:provisao_test@127\.0\.0\.1:55439\/(?:provisao_test|e04_integracao_\d+)\?schema=public$/.test(process.env.DATABASE_URL ?? '')) throw new Error('Exige banco descartável E00.');
     app = (await Test.createTestingModule({ imports: [AppModule] }).compile()).createNestApplication();
     await app.listen(0, '127.0.0.1');
     p = app.get(PrismaService);

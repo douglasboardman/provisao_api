@@ -17,7 +17,7 @@ import {
 import { assinaturasDisponiveis } from './expedicao-estado';
 import { livrosDisponiveis, LivrosService } from './livros.service';
 import { imprimirComprovante } from './renderizador';
-import { leituraComposicaoSchema, notasSemAtribuicao } from './composicao-pagina';
+import { paginaTextoSchema, notasSemAtribuicao } from './composicao-pagina';
 import { SecretariaBaseService, json } from './secretaria-base.service';
 
 const limite = 4;
@@ -67,7 +67,7 @@ export class ExpedicaoWorkerService {
 
   private async preparar(e: Expedicao) {
     const composicao = (e.versao.conteudo as { composicao?: { ordem_notas?: unknown } } | null)?.composicao;
-    if (composicao?.ordem_notas !== undefined && notasSemAtribuicao(leituraComposicaoSchema.parse(composicao)).length)
+    if (composicao?.ordem_notas !== undefined && notasSemAtribuicao(paginaTextoSchema.parse(composicao)).length)
       throw new Error('A versão contém notas de rodapé sem atribuição.');
     if (
       !atualAprovada(e) ||

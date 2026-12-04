@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { configuracaoReuniao, calcularQuorum, validarIntervalo } from './regras-modelo-reuniao';
+import { configuracaoReuniao, calcularQuorum, quorumDaAta, validarIntervalo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta } from './pendencias-tramitacao';
 import { conteudoSchema, reuniaoDadosSchema } from './secretaria.dto';
 
@@ -72,6 +72,13 @@ describe('Modelos e realização da reunião', () => {
     const menor = { ...ata, efetivos: { ...ata.efetivos, habilitados_presentes: 30 } };
     expect(() => dadosConsolidadosAta(dados, menor)).toThrow(/quórum/);
     expect(dadosConsolidadosAta({ ...dados, convocacao: 'Segunda' }, menor).quorum_minimo).toBe(1);
+  });
+  it('apura na minuta as contagens informadas antes de completar local e horários', () => {
+    expect(quorumDaAta(dados, { habilitados_presentes: 30, universo: 91 })).toEqual({ minimo: 31, atingido: false });
+    expect(quorumDaAta(dados, { habilitados_presentes: 31 })).toBeNull();
+    const semModelo = { quorum_minimo: 5 };
+    expect(quorumDaAta(semModelo, { presentes: 10, habilitados_presentes: 4 })).toEqual({ minimo: 5, atingido: false });
+    expect(quorumDaAta(semModelo, { habilitados_presentes: 4, minimo_declarado: 4 })).toEqual({ minimo: 4, atingido: true });
   });
   it('permite rascunho parcial e exige todos os dados efetivos na formalização', () => {
     const minuta = { ...ata, efetivos: { presentes: 33 } };
