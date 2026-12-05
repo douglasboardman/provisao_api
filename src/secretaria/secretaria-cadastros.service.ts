@@ -1,7 +1,7 @@
 import { CabecalhosRodapesService } from './cabecalhos-rodapes.service';
 import { conteudoCabecalhoRodapeSchema } from './cabecalhos-rodapes.dto';
 import { aplicarConjunto, campoEquivalente } from './aplicar-conjunto';
-import { quorumDoModelo, configuracaoReuniao, validarIntervalo } from './regras-modelo-reuniao';
+import { quorumDoModelo, configuracaoReuniao, validarClassificacaoModelo, validarIntervalo } from './regras-modelo-reuniao';
 import { permissoesAtas } from './sigilo-ata';
 import { contextosDasAtasRestritas, filtroVisibilidadeDocumentos } from './visibilidade-documentos';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
@@ -721,6 +721,7 @@ export class SecretariaCadastrosService {
   validarModalidadeReuniao(contexto: { tipo: string; orgao: { tipo: string } | null }, modalidade: dto.ReuniaoInput['modalidade']) {
     const assembleia = modalidade === 'AGO' || modalidade === 'AGE';
     if ((contexto.tipo === 'ASSEMBLEIA_GERAL') !== assembleia ||
+        (modalidade === 'ESPECIAL' && contexto.orgao?.tipo !== 'CONSELHO') ||
         (modalidade === 'REGULAR' && !['CONSELHO', 'JUNTA'].includes(contexto.orgao?.tipo ?? ''))) {
       throw new BadRequestException('Modalidade da reunião incompatível com o contexto.');
     }
@@ -855,7 +856,7 @@ export class SecretariaCadastrosService {
     if (operador.perfil !== 'ADMINISTRADOR') return this.base.contexto(tx, a, id);
     const contexto = await tx.contexto_secretaria.findFirst({
       where: { id, igreja_id: a.igreja_id },
-      select: { id: true, orgao_id: true },
+      select: { id: true, orgao_id: true, orgao: { select: { tipo: true } } },
     });
     if (!contexto) throw new NotFoundException('Contexto indisponível nesta igreja.');
     return contexto;
@@ -876,7 +877,7 @@ export class SecretariaCadastrosService {
     return this.base.prisma.$transaction(async (tx) => {
       await this.contextoConfiguracao(tx, a, contexto);
       return tx.modelo_reuniao.findMany({
-        where: { igreja_id: a.igreja_id, contexto_id: contexto },
+        where: { igreja_id: a.igreja_id, contexto_id: contexto, arquivado: false },
         orderBy: { finalidade: 'asc' },
       });
     });
@@ -901,6 +902,7 @@ export class SecretariaCadastrosService {
       async (tx) => {
         await this.admin(tx, a);
         const c = await this.contextoConfiguracao(tx, a, contexto);
+        validarClassificacaoModelo(c.orgao.tipo === 'CONSELHO', v.finalidade, v.configuracao);
         const ids = v.configuracao.orgaos_participantes;
         if (
           (c.orgao_id && ids.includes(c.orgao_id)) ||
@@ -917,7 +919,7 @@ export class SecretariaCadastrosService {
           throw new ConflictException('Já existe um modelo com esta finalidade no órgão.');
         if (!v.id) return tx.modelo_reuniao.create({ data: { ...where, ...data } });
         const atual = await tx.modelo_reuniao.findFirst({ where: { ...where, id: v.id } });
-        if (!atual || atual.revisao !== v.revisao) throw new ConflictException('Recarregue o modelo antes de editar.');
+        if (!atual || atual.arquivado || atual.revisao !== v.revisao) throw new ConflictException('Recarregue o modelo antes de editar.');
         return tx.modelo_reuniao.update({ where: { id: atual.id }, data: { ...data, revisao: { increment: 1 } } });
       },
       (tx) => this.admin(tx, a),
@@ -994,11 +996,22 @@ export class SecretariaCadastrosService {
       validarIntervalo(original, v, v.modelo_reuniao.configuracao.intervalo_minutos);
     } else if (v.primeira_reuniao_id)
       throw new BadRequestException('Vínculo com primeira chamada permitido somente na segunda convocação.');
-    if (v.modelo_reuniao.configuracao.tipo === 'A confirmar')
-      throw new BadRequestException('Configure o tipo ordinário ou extraordinário deste modelo.');
-    const ordinaria = v.modelo_reuniao.configuracao.tipo === 'Ordinária';
-    v.modalidade =
-      c.tipo === 'ASSEMBLEIA_GERAL' ? (ordinaria ? 'AGO' : 'AGE') : ordinaria ? 'ORDINARIA' : 'EXTRAORDINARIA';
+    if (id && anterior?.modelo_reuniao_id === modeloId) {
+      // Edições e atas conservam a classificação vigente no agendamento.
+      v.modalidade = anterior.modalidade;
+    } else {
+      if (modelo.arquivado) throw new BadRequestException('Selecione um modelo de reunião vigente.');
+      const { finalidade, configuracao } = v.modelo_reuniao;
+      const conselho = c.orgao?.tipo === 'CONSELHO';
+      validarClassificacaoModelo(conselho, finalidade, configuracao);
+      if (conselho) {
+        v.modalidade = configuracao.tipo === 'Especial' ? 'ESPECIAL' : 'REGULAR';
+      } else {
+        if (configuracao.tipo === 'A confirmar') throw new BadRequestException('Configure o tipo deste modelo.');
+        const ordinaria = configuracao.tipo === 'Ordinária';
+        v.modalidade = c.tipo === 'ASSEMBLEIA_GERAL' ? (ordinaria ? 'AGO' : 'AGE') : (ordinaria ? 'ORDINARIA' : 'EXTRAORDINARIA');
+      }
+    }
     if (
       id &&
       (await tx.reuniao.findFirst({

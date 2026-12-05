@@ -2623,6 +2623,7 @@ model concessao_modelo_atuacao {
 }
 
 model modelo_reuniao {
+  arquivado Boolean @default(false)
   id String @id @default(dbgenerated("(gen_random_uuid())::text"))
   igreja_id String
   contexto_id String

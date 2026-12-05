@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { configuracaoReuniao, calcularQuorum, quorumDaAta, validarIntervalo } from './regras-modelo-reuniao';
+import { configuracaoReuniao, calcularQuorum, quorumDaAta, validarClassificacaoModelo, validarIntervalo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta } from './pendencias-tramitacao';
 import { conteudoSchema, reuniaoDadosSchema } from './secretaria.dto';
 
@@ -55,6 +55,17 @@ const ata = conteudoSchema.parse({
 });
 
 describe('Modelos e realização da reunião', () => {
+  it('reserva o tipo especial à natureza judicial do Conselho e aceita finalidades locais', () => {
+    const especial = { ...config, tipo: 'Especial', natureza: 'Judicial' } as const;
+    const regular = { ...config, tipo: 'Regular ou Periódica' } as const;
+    validarClassificacaoModelo(true, 'Tribunal eclesiástico', especial);
+    validarClassificacaoModelo(true, 'Eleição de cargos internos', regular);
+    validarClassificacaoModelo(true, 'Pauta local', { ...regular, natureza: 'Eclesiástica/Administrativa' });
+    expect(() => validarClassificacaoModelo(true, 'Tribunal eclesiástico', regular)).toThrow();
+    expect(() => validarClassificacaoModelo(true, 'Pauta local', { ...regular, natureza: 'Judicial' })).toThrow();
+    expect(() => validarClassificacaoModelo(false, 'Pauta da Junta', especial)).toThrow();
+    expect(() => validarClassificacaoModelo(true, 'Pauta local', config)).toThrow();
+  });
   it('preserva os quatro participantes identificados e replica a contagem das assinaturas', () => {
     const r = dadosConsolidadosAta(dados, ata);
     expect(r).toMatchObject({

@@ -16,8 +16,8 @@ export const regraQuorum = z.enum([
 ]);
 export const configuracaoReuniao = z
   .strictObject({
-    tipo: z.enum(['Ordinária', 'Extraordinária', 'A confirmar']),
-    natureza: z.enum(['Eclesiástica', 'Administrativa', 'Eleitoral', 'Judicial', 'Mista']),
+    tipo: z.enum(['Ordinária', 'Extraordinária', 'A confirmar', 'Regular ou Periódica', 'Especial']),
+    natureza: z.enum(['Eclesiástica', 'Administrativa', 'Eclesiástica/Administrativa', 'Eleitoral', 'Judicial', 'Mista']),
     obrigatoria: z.boolean(),
     periodicidade: z.enum(['Conforme a necessidade', 'Semanal', 'Mensal', 'Trimestral', 'Semestral', 'Anual']),
     referencia: z.enum([
@@ -40,6 +40,25 @@ export const configuracaoReuniao = z
     (c) => (c.referencia === 'Integrantes de vários órgãos/unidades') === !!c.orgaos_participantes.length,
     'Selecione os demais órgãos para o quórum conjunto.',
   );
+const naturezasPadraoConselho = new Map([
+  ['Tratativas administrativas e eclesiásticas', 'Eclesiástica/Administrativa'],
+  ['Tratativas administrativas, eclesiásticas e eleitorais', 'Mista'],
+  ['Eleição de cargos internos', 'Eleitoral'],
+  ['Tribunal eclesiástico', 'Judicial'],
+]);
+
+export function validarClassificacaoModelo(conselho: boolean, finalidade: string, config: z.infer<typeof configuracaoReuniao>) {
+  if (conselho) {
+    const padrao = naturezasPadraoConselho.get(finalidade);
+    const tipo = config.natureza === 'Judicial' ? 'Especial' : 'Regular ou Periódica';
+    if (config.tipo !== tipo || ![...naturezasPadraoConselho.values()].includes(config.natureza) ||
+        (padrao && padrao !== config.natureza))
+      throw new BadRequestException('Confira a finalidade, a natureza e o tipo da reunião do Conselho.');
+  } else if (config.tipo === 'Especial' || config.tipo === 'Regular ou Periódica' || config.natureza === 'Eclesiástica/Administrativa') {
+    throw new BadRequestException('Esta classificação de reunião é própria do Conselho.');
+  }
+}
+
 export const retratoModeloReuniao = z.strictObject({
   finalidade: z.string().max(255),
   revisao: z.number().int().positive(),

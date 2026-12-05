@@ -609,14 +609,18 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
       await p.competencia_secretaria.create({ data: { contexto_id: c, igreja_id: igreja, usuario_id: secretario,
         pessoa_id: u.pessoa_id!, registrado_por_id: admin, inicio: new Date('2020-01-01'), pode_aprovar: false, pode_deliberar: true,
         pode_consultar_restritos: false, autoridade: 'Gestão', evidencia: 'Competência de preparação no ensaio' } });
-      const modelo = await p.modelo_reuniao.create({ data: { igreja_id: igreja, contexto_id: c,
+      const modelo = tipo === 'CONSELHO'
+        ? await p.modelo_reuniao.findFirstOrThrow({ where: { contexto_id: c, igreja_id: igreja, finalidade: 'Tribunal eclesiástico', arquivado: false } })
+        : await p.modelo_reuniao.create({ data: { igreja_id: igreja, contexto_id: c,
         finalidade: 'Reunião de homologação', configuracao: { tipo: 'Ordinária', natureza: 'Administrativa', obrigatoria: false,
           periodicidade: 'Conforme a necessidade', referencia: 'Integrantes do órgão/unidade', orgaos_participantes: [],
           primeira: 'Qualquer número', segunda: 'Não prevista', antecedencia_dias: null, intervalo_minutos: null, minimo_anual: null,
           fundamentacao: 'Regimento de homologação', colegiado: 'Colegiado', observacao: '' } } });
       const dados = { ...reuniaoDados(), modalidade: 'ORDINARIA', modelo_reuniao_id: modelo.id, formato: 'Presencial',
         carater: 'Regular', convocacao: 'Primeira' };
-      await post('reunioes').send({ contexto_id: c, dados, idempotencia: randomUUID() }).expect(201);
+      const criada = await post('reunioes').send({ contexto_id: c, dados, idempotencia: randomUUID() }).expect(201);
+      const registro = await p.reuniao.findUniqueOrThrow({ where: { id: criada.body.id } });
+      expect(registro.modalidade).toBe(tipo === 'CONSELHO' ? 'ESPECIAL' : 'ORDINARIA');
     }
     await post('modelos').send({ publicar: true, contexto_id: contextos[0], nome: 'Cargo cruzado', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...config, contexto: 'ORGAO', tipos_orgao: ['CONSELHO'], constituicoes: ['OFICIAL'], cargos_obrigatorios: [cargos[1]] }, idempotencia: randomUUID() }).expect(400);
   });
