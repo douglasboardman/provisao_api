@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AtuacaoModeloService } from './atuacao-modelo.service';
 import { SecretariaCadastrosService } from './secretaria-cadastros.service';
+import { pendenciasConteudo } from './pendencias-tramitacao';
 import { configuracaoSchema, conteudoSchema } from './secretaria.dto';
 
 describe('Regras de assinatura na publicação do modelo de ata', () => {
@@ -98,6 +99,16 @@ describe('Signatários obrigatórios e facultativos', () => {
       [presidente, new Set([obrigatorio])],
       [tesoureiro, new Set([opcional])],
     ]));
+  });
+
+  it('permite tramitar a convocação com signatário obrigatório e responsável sem fundamento textual', async () => {
+    const minuta = entrada({ ...arrolado(presidente, true), responsavel: true, fundamento: '' });
+    const config = configuracaoSchema.parse({
+      perfil: 'CORRESPONDENCIA', contexto: 'ORGAO', motivador: 'OPCIONAL', resolucoes: 'OPCIONAL',
+      campos_obrigatorios: [], cargos_obrigatorios: [], papeis_obrigatorios: [], atuacao: regra,
+    });
+    expect(pendenciasConteudo(config, minuta.conteudo, null, 0)).toEqual([]);
+    await expect(atuacao.conferirAssinaturas(tx, contexto, regra, minuta, config)).resolves.toBeUndefined();
   });
 
   it('confere os cargos obrigatórios sem exigir a inclusão do facultativo', async () => {

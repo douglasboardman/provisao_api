@@ -67,7 +67,6 @@ export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoI
   if (!conteudo.arrolados.some(p => p.responsavel)) incluir('arrolados', 'Indique o responsável pelo documento.');
   for (const papel of config.papeis_obrigatorios) if (!obrigatorios.some(p => p.papeis.includes(papel))) incluir('arrolados', 'Signatário obrigatório para papel ' + papel + '.');
   if (config.cargos_obrigatorios.some(id => !obrigatorios.some(p => cargosDoArrolado(p).includes(id)))) incluir('arrolados', 'Signatário de cargo exigido ausente.');
-  if (conteudo.arrolados.some(p => (p.assina || p.responsavel) && !p.fundamento)) incluir('arrolados', 'Documente o fundamento de cada signatário e responsável.');
   return pendencias;
 }
 

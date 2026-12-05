@@ -90,11 +90,10 @@ export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModel
   const arrolados = new Map(versao.conteudo.arrolados.map((p) => [p.pessoa_id, p]));
   const participantes = new Map(reuniao?.participantes.map((p) => [p.pessoa_id, p]));
   const podePropor = (id: string) => {
-    const fundamento = arrolados.get(id)?.fundamento;
-    if (!reuniao) return !!fundamento;
+    if (!reuniao) return arrolados.has(id);
     const participante = participantes.get(id);
     // Reuniões anteriores à E08 podem estar fechadas para edição.
-    return participante?.presente && (participante.pode_propor ?? !!fundamento);
+    return participante?.presente && (participante.pode_propor ?? true);
   };
   for (const r of resolucoes) {
     if (r.item_pauta_id) {
@@ -109,7 +108,7 @@ export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModel
     }
     if (r.proponentes_pessoas_ids.some((id) => !podePropor(id))) {
       throw new BadRequestException(
-        `Resolução ${r.ordem}: confirme a competência de cada proponente ${reuniao ? 'na reunião ou no fundamento do arrolamento histórico' : 'no fundamento do seu arrolamento'}.`,
+        `Resolução ${r.ordem}: confirme a presença e a competência de cada proponente na reunião.`,
       );
     }
   }
