@@ -1,3 +1,6 @@
+import { EmailService } from '../src/email/email.service';
+import { OutboxService } from '../src/outbox/outbox.service';
+import { ExpedicaoWorkerService } from '../src/secretaria/expedicao-worker.service';
 import { habilitarAutorDeTeste } from './fixtures/autor-modelo';
 import { createHash, randomUUID } from 'crypto';
 import { Test } from '@nestjs/testing';
@@ -718,14 +721,50 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     v.motivador_id = outroModelo.id;
     await novo().expect(400);
     v.motivador_id = primeiro.id;
-    const pautaLocal = { ...valores[pauta], origem: { tipo: 'manual' }, ajustado_manualmente: true, valor: ['Assunto próprio da ata'] };
+    const assuntos = ['Abertura', 'Relatório', 'Eleição'];
+    function minutaSelecionada(selecao: number[]) {
+      const minuta = structuredClone(v);
+      minuta.conteudo.composicao = composicaoAta;
+      minuta.conteudo.valores = { [pauta]: { ...valores[pauta],
+        lista: { chaves: [0, 1, 2], selecao }, valor: selecao.map(i => assuntos[i]) } };
+      return minuta;
+    }
+    const primeiraAta = await criarDoc(minutaSelecionada([2, 0]));
+    const segundaAta = await criarDoc(minutaSelecionada([1]));
+    const reler = async (id: string) => (await detalhe(id)).versoes[0].conteudo.valores[pauta];
+    expect(await reler(primeiraAta)).toMatchObject({ valor: ['Eleição', 'Abertura'] });
+    expect(await reler(segundaAta)).toMatchObject({ valor: ['Relatório'] });
+    const semCampos = structuredClone(v);
+    delete semCampos.conteudo.valores;
+    const previaSalva = await post('documentos/' + primeiraAta + '/previa-fontes').send({ revisao: 1, versao: semCampos }).expect(201);
+    expect(previaSalva.body.valores[pauta]).toEqual(await reler(primeiraAta));
+    const opcoes = [[1, 0], [2]];
+    const pedidos = opcoes.map(ordem => ({ revisao: 1, versao: minutaSelecionada(ordem), idempotencia: randomUUID() }));
+    const salvar = (pedido: typeof pedidos[number]) => patch('documentos/' + primeiraAta).send(pedido);
+    const respostas = await Promise.all(pedidos.map(salvar));
+    expect(respostas.map(r => r.status).sort()).toEqual([200, 409]);
+    const indice = respostas.findIndex(r => r.status === 200);
+    expect((await salvar(pedidos[indice]).expect(200)).body).toEqual(respostas[indice].body);
+    const aceita = opcoes[indice];
+    expect(await reler(primeiraAta)).toMatchObject({ valor: aceita.map(i => assuntos[i]), lista: { selecao: aceita } });
+    expect(await reler(segundaAta)).toMatchObject({ valor: ['Relatório'] });
+    expect((await previa(primeiro.id).expect(200)).body.valores[pauta].valor).toEqual(assuntos);
+    await encaminhar(segundaAta);
+    await deliberar(segundaAta);
+    await aprovar(segundaAta);
+    const congelada = (await detalhe(segundaAta)).versoes[0];
+    expect(congelada.congelado_em).toBeTruthy();
+    expect(congelada.conteudo.valores[pauta]).toMatchObject({
+      valor: ['Relatório'], lista: { selecao: [1] }, origem: { versao_id: primeiro.id, campo_id: pauta },
+    });
+    const pautaLocal = { tipo: 'texto' as const, multiplo: true as const, origem: { tipo: 'manual' as const }, ajustado_manualmente: true, valor: ['Assunto próprio da ata'] };
     v.conteudo.valores = { [campoLocal.id]: pautaLocal, [data]: { ...valores[data], valor: '1999-12-31' } };
     const id = (await novo().expect(201)).body.id;
     v.conteudo = (await detalhe(id)).versoes[0].conteudo;
     expect(v.conteudo.valores).toEqual({ ...valores, [campoLocal.id]: pautaLocal });
     expect(v.conteudo.antecedente?.identificacao).toContain('Edital E4 ordinário');
     const editar = (revisao: number) => patch('documentos/'+id).send({ revisao, versao: v, idempotencia: randomUUID() });
-    v.conteudo.valores![pauta] = { ...valores[pauta], valor: ['Pauta ajustada'], ajustado_manualmente: true };
+    v.conteudo.valores![pauta] = { ...valores[pauta], lista: { ...valores[pauta].lista, selecao: [0], editados: [0] }, valor: ['Pauta ajustada'], ajustado_manualmente: true };
     await editar(1).expect(200);
     const job = (await post('documentos/'+id+'/rascunhos').send({ revisao: 2 }).expect(201)).body;
     expect(await processarAte(job.id)).toMatchObject({ estado: 'CONCLUIDO' });
@@ -764,6 +803,106 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await editar(3).expect(200);
     expect((await detalhe(id)).versoes[0].conteudo.valores[data]).toEqual(v.conteudo.valores![data]);
   });
+
+  it('expede duas atas da mesma reunião com pauta, vínculos e numeração próprios', async () => {
+    const assuntos = ['Abertura', 'Orçamento', 'Eleição'];
+    const dados = { ...reuniaoDados(), ...await planejamento(contexto), itens_pauta: assuntos.map(descricao => ({ descricao, proponente_id: null })) };
+    const r = (await post('reunioes').send({ contexto_id: contexto, dados, idempotencia: randomUUID() }).expect(201)).body.id;
+    const ficha = async () => (await get('reunioes/' + r).expect(200)).body;
+    const itens = (await ficha()).itens_pauta as { id: string; descricao: string }[];
+    const campos = (await get('campos').expect(200)).body;
+    const pauta = campos.find(c => c.codigo === 'PAUTA_REUNIAO').id;
+    const nota = randomUUID(), espaco = { superior: 0, inferior: 0 };
+    const pagina: NonNullable<ConfiguracaoModelo['composicao_padrao']> = {
+      versao_formato: 1, pagina: { papel: 'A4', orientacao: 'retrato', fonte: 'Noto Serif', tamanho_pt: 12,
+        margens_cm: { superior: 2, inferior: 2, direita: 2, esquerda: 2 }, espacamento_cm: { corpo: espaco, cabecalho: espaco, rodape: espaco } },
+      cabecalho: [], rodape: [], corpo: [
+        { tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [{ tipo: 'texto', texto: 'Assuntos desta ata' }, { tipo: 'referencia_nota', nota_id: nota }] },
+        { tipo: 'paragrafo', alinhamento: 'esquerda', trechos: [{ tipo: 'campo', campo_id: pauta, apresentacao: 'lista_numerada' }] },
+        { tipo: 'assinaturas' },
+      ], ordem_notas: [nota], notas: { [nota]: { texto: '', trechos: [{ tipo: 'campo', campo_id: pauta, apresentacao: 'em_linha_numerada' }] } },
+    };
+    const m = (await post('modelos').send({ contexto_id: contexto, publicar: true, nome: 'Atas por assunto', tipo: 'ATA', finalidade: 'ATA_AGO',
+      configuracao: { ...config, registro_livro: false, composicao_padrao: pagina }, idempotencia: randomUUID() }).expect(201)).body;
+    const anterior = process.env.FEATURE_SECRETARIA_ASSINATURAS, chave = process.env.EMAIL_OUTBOX_KEY;
+    const email = jest.spyOn(app.get(EmailService), 'sendSignatureInvitation').mockResolvedValue();
+    try {
+      process.env.FEATURE_SECRETARIA_ASSINATURAS = 'true';
+      process.env.EMAIL_OUTBOX_KEY = 'ab'.repeat(32);
+      await p.pessoas.update({ where: { id: pessoa }, data: { email: gestor + '@example.invalid' } });
+      const documentos: string[] = [];
+      for (const indices of [[0, 2], [1]]) {
+        const v = versao(m.versao_id, r);
+        v.conteudo.teor = '';
+        v.conteudo.composicao = pagina;
+        const id = await criarDoc(v);
+        documentos.push(id);
+        const valor = (await detalhe(id)).versoes[0].conteudo.valores[pauta];
+        const selecao = indices.map(i => itens[i].id);
+        v.conteudo.valores = { [pauta]: { ...valor, valor: indices.map(i => assuntos[i]), lista: { ...valor.lista, selecao } } };
+        const resolucao = { ordem: 1, assunto: '', resultado: 'APROVADA', texto_deliberado: 'Decisão do grupo' };
+        const livre = { ...resolucao, ordem: 2, assunto: 'Informe geral', item_pauta_id: null };
+        const salvar = (item_pauta_id: string) => patch('documentos/'+id).send({ revisao: 1, idempotencia: randomUUID(), versao: {
+          ...v, resolucoes: [{ ...resolucao, item_pauta_id }, livre] } });
+        const excluido = itens.find(item => !selecao.includes(item.id))!;
+        const conflito = await salvar(excluido.id).expect(400);
+        expect(conflito.body.message).toContain('Resolução 1');
+        const vinculado = selecao[selecao.length - 1];
+        await salvar(vinculado).expect(200);
+        const idResolucao = (await detalhe(id)).versoes[0].resolucoes[0].id;
+        const previa = (await post('documentos/'+id+'/previa-fontes').send({ revisao: 2, versao: v }).expect(201)).body;
+        expect(previa.pauta_resolucoes.itens).toEqual(indices.map((i, pos) => ({ id: itens[i].id, ordem: pos+1, descricao: assuntos[i] })));
+        const editar = (resolucaoId: string) => patch('documentos/'+id).send({ revisao: 2, idempotencia: randomUUID(),
+          versao: { ...v, resolucoes: [{ ...resolucao, id: resolucaoId, item_pauta_id: vinculado }, livre] } });
+        await editar(randomUUID()).expect(400);
+        await editar(idResolucao).expect(200);
+        await encaminhar(id);
+        await deliberar(id, r);
+        const revisao = (await detalhe(id)).revisao;
+        await post('documentos/'+id+'/aprovar', 'gestor').send({ ...cmd(revisao), conferencia: await conferir(id, revisao, 'aprovar'), modalidade: 'ELETRONICA' }).expect(201);
+        const d = await detalhe(id), congelada = d.versoes[0];
+        expect(congelada.resolucoes[0]).toMatchObject({ id: idResolucao, item_pauta_id: vinculado });
+        expect(congelada.resolucoes[1]).toMatchObject({ assunto: 'Informe geral', item_pauta_id: null });
+        const job = (await get('documentos/'+id+'/artefatos').expect(200)).body.find(j => j.finalidade === 'MATRIZ_APROVADA');
+        expect(await processarAte(job.id)).toMatchObject({ estado: 'CONCLUIDO' });
+        const convite = await post('documentos/'+id+'/assinaturas/convidar', 'gestor').send({ revisao: d.revisao, versao_id: congelada.id,
+          arrolado_id: congelada.arrolados[0].id, evidencia: 'Caixa individual de teste', canal_individual: true, idempotencia: randomUUID() }).expect(201);
+        await p.outbox_email.update({ where: { convite_assinatura_id: convite.body.convite_id }, data: { proxima_tentativa: new Date(0), created_at: new Date(0) } });
+        await app.get(OutboxService).runOnce();
+        const envio = email.mock.calls.find(call => call[3] === convite.body.convite_id);
+        expect(envio).toBeDefined();
+        const token = new URL(envio![2]).hash.slice(1);
+        const portal = (acao: string) => request(app.getHttpServer()).post('/assinaturas/convite/'+acao)
+          .set('Cookie', cookies.gestor).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1');
+        const leitura = (await portal('consulta').send({ token }).expect(201)).body;
+        const escopo = { token, versao_id: congelada.id, manifesto_sha256: leitura.manifesto_sha256 };
+        await portal('arquivo').send(escopo).expect(201);
+        await portal('decisao').send({ ...escopo,
+          decisao: 'ASSINAR', consentimento: true }).expect(201);
+        await app.get(ExpedicaoWorkerService).executarUm();
+        const pdf = await get('documentos/'+id+'/assinaturas/'+congelada.id+'/arquivos/final','gestor').expect(200);
+        const texto = execFileSync('pdftotext', ['-layout', '-', '-'], { input: pdf.body, encoding: 'utf8' }).replace(/\s+/g, ' ');
+        indices.forEach((i, pos) => expect(texto).toContain((pos+1)+'. '+assuntos[i]));
+        expect(texto).toContain(indices.map((i, pos) => (pos+1)+') '+assuntos[i]).join('; '));
+        expect(texto).not.toContain(excluido.descricao);
+        expect(texto).toMatch(/Assinado digitalmente/i);
+        const caixas = execFileSync('pdftotext', ['-bbox', '-', '-'], { input: pdf.body, encoding: 'utf8' });
+        const limite = (palavra: string, atributo: string) => {
+          const marca = caixas.match(new RegExp('<word ([^>]+)>' + palavra + '</word>'));
+          expect(marca).toBeTruthy();
+          return Number(marca![1].match(new RegExp(atributo + '="([0-9.]+)"'))![1]);
+        };
+        expect(limite('Matriz', 'yMin')).toBeGreaterThan(limite('Eficácia', 'yMax'));
+      }
+      const relacionados = (await get('documentos/consulta').query({ contexto, reuniao: r, visao: 'todos' }).expect(200)).body;
+      expect(relacionados.itens.map(doc => doc.id).sort()).toEqual(documentos.sort());
+      expect((await ficha()).itens_pauta).toEqual(itens);
+    } finally {
+      email.mockRestore();
+      if (anterior === undefined) delete process.env.FEATURE_SECRETARIA_ASSINATURAS; else process.env.FEATURE_SECRETARIA_ASSINATURAS = anterior;
+      if (chave === undefined) delete process.env.EMAIL_OUTBOX_KEY; else process.env.EMAIL_OUTBOX_KEY = chave;
+    }
+  }, 120000);
 
   it('isola anexos e acervo restrito também em listas, logs e downloads', async () => {
     const upload = await request(app.getHttpServer()).post('/arquivos-privados').set('Cookie', cookies.gestor).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').attach('file', Buffer.from('anexo sintético'), 'anexo.txt').expect(201);
@@ -894,5 +1033,4 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
     await request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001')
       .set('X-Provisao-Request', '1').send({ igreja_id: igreja, login, senha: nova }).expect(200);
   });
-
 });

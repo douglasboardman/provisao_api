@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { itemLocal, listaDeOrigemSchema } from './listas-de-origem';
 
 // O discriminador identifica o formato da página, independentemente da revisão do ato.
 const fonte = z.enum(['Noto Serif', 'Noto Sans', 'Liberation Serif']);
@@ -136,13 +137,13 @@ export function notasSemAtribuicao(p?: ComposicaoPagina) {
 
 const origem = z.discriminatedUnion('tipo', [
   z.strictObject({ tipo: z.literal('manual') }),
-  z.strictObject({ tipo: z.literal('sistema'), origem_data: z.enum(['prevista', 'efetiva']).optional(), origem_local: z.enum(['cadastro_previsto','texto_previsto','registro_efetivo','texto_efetivo','registro_historico']).optional(), chave: z.string().min(1).max(80), cadastro: z.string().max(32).optional(), registro_id: z.uuid().optional(), atualizado_em: z.iso.datetime().optional(), revisao: z.number().int().positive().optional() }),
-  z.strictObject({ tipo: z.literal('documento_anterior'), versao_id: z.uuid(), campo_id: campoId }),
+  z.strictObject({ tipo: z.literal('sistema'), campo_id: campoId.optional(), origem_data: z.enum(['prevista', 'efetiva']).optional(), origem_local: z.enum(['cadastro_previsto','texto_previsto','registro_efetivo','texto_efetivo','registro_historico']).optional(), chave: z.string().min(1).max(80), cadastro: z.string().max(32).optional(), registro_id: z.uuid().optional(), atualizado_em: z.iso.datetime().optional(), revisao: z.number().int().positive().optional() }),
+  z.strictObject({ tipo: z.literal('documento_anterior'), versao_id: z.uuid(), campo_id: campoId, reuniao_pauta_id: z.uuid().optional() }),
 ]);
 function valorTipado<T extends string, S extends z.ZodType>(tipo: T, item: S) {
   const dados = { tipo: z.literal(tipo), origem, ajustado_manualmente: z.boolean() };
   return z.discriminatedUnion('multiplo', [
-    z.strictObject({ ...dados, multiplo: z.literal(true), valor: z.array(item).max(1000) }),
+    z.strictObject({ ...dados, multiplo: z.literal(true), lista: listaDeOrigemSchema.optional(), valor: z.array(item).max(1000) }),
     z.strictObject({ ...dados, multiplo: z.literal(false), valor: item.nullable() }),
   ]);
 }
@@ -173,7 +174,16 @@ export const valoresPaginaSchema = z.record(campoId, z.union([
     valor: z.string().max(20000).nullable(), ajustado_manualmente: z.boolean(),
   }).refine(v => v.origem.tipo === 'documento_anterior' || (v.valor === null) === (v.origem.pessoa_id === undefined),
     'Informe a pessoa selecionada.'),
-])).refine(v => Object.keys(v).length <= 100 && JSON.stringify(v).length <= 800000 &&
+])).refine(valores => Object.values(valores).every(campo => {
+  if (!('lista' in campo) || !campo.lista) return true;
+  const { origem, lista } = campo;
+  const fonteValida = origem.tipo === 'documento_anterior' || (origem.tipo === 'sistema' &&
+    origem.chave === 'pauta_reuniao' && !!origem.registro_id && !!origem.revisao && lista.chaves.every(id => typeof id === 'string'));
+  const temRedacao = !!lista.editados?.length || !!lista.selecao?.some(itemLocal);
+  return fonteValida && (!lista.vinculos_pauta || (origem.tipo === 'documento_anterior' && !!origem.reuniao_pauta_id)) && (!temRedacao || origem.tipo === 'documento_anterior') &&
+    campo.ajustado_manualmente === temRedacao && (lista.selecao ?? lista.chaves).length === campo.valor.length;
+}), 'As referências da lista devem corresponder à origem e aos valores do campo.')
+.refine(v => Object.keys(v).length <= 100 && JSON.stringify(v).length <= 800000 &&
   JSON.stringify(Object.fromEntries(Object.entries(v).filter(([,c]) => c.origem.tipo !== 'sistema' || c.origem.chave !== 'deliberacoes_reuniao'))).length <= 200000,
   'Os valores dos campos excedem o limite permitido.');
 

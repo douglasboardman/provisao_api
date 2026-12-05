@@ -321,7 +321,7 @@ export class SecretariaCadastrosService {
     });
   }
 
-  private async publicarCampos(tx: Tx, igreja_id: string, config: dto.ConfiguracaoModelo, contexto: string, modelo: string) {
+  private async publicarCampos(tx: Tx, igreja_id: string, config: dto.ConfiguracaoModelo, contexto: string, modelo: string, publicarAta = false) {
     const usos = ocorrencias(config.composicao_padrao);
     const ids = [...new Set([...usos.map(c => c.campo_id), ...(config.obrigatorios_biblioteca ?? [])])];
     if (ids.length > 100) throw new BadRequestException('Confira os campos usados no modelo.');
@@ -345,7 +345,13 @@ export class SecretariaCadastrosService {
     const publicada = { ...config, definicoes, ...(config.obrigatorios_no_texto && {
       obrigatorios_no_texto: [...new Set(config.obrigatorios_no_texto)].filter(id => usados.has(id) && !config.obrigatorios_biblioteca?.includes(id)),
     }) };
-    await validarEncadeamento(tx, igreja_id, contexto, modelo, publicada);
+    const pautas = await validarEncadeamento(tx, igreja_id, contexto, modelo, publicada);
+    delete publicada.campos_pauta;
+    if (pautas.length) publicada.campos_pauta = pautas;
+    if (config.campo_pauta_resolucoes && !pautas.includes(config.campo_pauta_resolucoes))
+      throw new BadRequestException('Escolha um campo de pauta da reunião para vincular as resoluções.');
+    if (publicarAta && config.resolucoes !== 'NAO_PERMITE' && pautas.length > 1 && !config.campo_pauta_resolucoes)
+      throw new BadRequestException('Em Regras, escolha qual campo de pauta orienta as resoluções da ata.');
     return publicada;
   }
 
@@ -425,7 +431,7 @@ export class SecretariaCadastrosService {
       const m = await tx.modelo_documento.create({ data: { igreja_id: a.igreja_id, contexto_id: v.contexto_id, nome: v.nome } });
       v.configuracao = await this.registrarOrigemVisual(tx, a, m.contexto_id, m.id, v.configuracao);
       const campos = { igreja_id: a.igreja_id, contexto_id: m.contexto_id, modelo_id: m.id, tipo: v.tipo, finalidade: v.finalidade,
-        configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, m.id)) };
+        configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, m.id, !!v.publicar && v.tipo === 'ATA')) };
       if (v.publicar) {
         const versao = await tx.modelo_documento_versao.create({ data: { ...campos, numero: 1 } });
         await this.salvarImagensModelo(tx, a, m.contexto_id, m.id, versao.id, v.configuracao);
@@ -536,7 +542,7 @@ export class SecretariaCadastrosService {
       await this.configurar(tx, a, m.contexto_id, v.configuracao);
       validarAtuacao(v.configuracao.atuacao, await opcoesAtuacao(tx, await this.base.contexto(tx, a, m.contexto_id)), acao !== 'rascunho');
       v.configuracao = await this.registrarOrigemVisual(tx, a, m.contexto_id, id, v.configuracao);
-      const campos = { tipo: v.tipo, finalidade: v.finalidade, configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, id)) };
+      const campos = { tipo: v.tipo, finalidade: v.finalidade, configuracao: json(await this.publicarCampos(tx, a.igreja_id, v.configuracao, m.contexto_id, id, acao !== 'rascunho' && v.tipo === 'ATA')) };
       const nome = v.nome ?? m.rascunho?.nome ?? m.nome;
       let versao_id: string | undefined;
       if (acao === 'rascunho') {

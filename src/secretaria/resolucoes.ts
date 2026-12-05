@@ -18,6 +18,7 @@ type Resolucao = Prisma.resolucaoGetPayload<{ include: typeof incluirResolucao }
 
 export function entradaResolucoes(resolucoes: Resolucao[]): ResolucaoInput[] {
   return resolucoes.map((r) => ({
+    id: r.id,
     item_pauta_id: r.item_pauta_id,
     ...(r.referencia_texto_id && { referencia_texto_id: r.referencia_texto_id }),
     ordem: r.ordem,
@@ -32,6 +33,49 @@ export function entradaResolucoes(resolucoes: Resolucao[]): ResolucaoInput[] {
     proponentes_pessoas_ids: r.proponentes.map((p) => p.arrolado.pessoa_id),
     dissidentes_pessoas_ids: r.dissidentes.map((p) => p.arrolado.pessoa_id),
   }));
+}
+
+type ItemPauta = { id: string; descricao: string; ordem: number };
+
+export function pautaDasResolucoes(config: ConfiguracaoModelo, conteudo: VersaoInput['conteudo'], reuniao: string | null | undefined, pauta: ItemPauta[]) {
+  if (!reuniao || config.resolucoes === 'NAO_PERMITE') return null;
+  const candidatas = Object.entries(conteudo.valores ?? {}).filter(([id, v]) => {
+    const campo = config.definicoes?.[id];
+    if (!campo?.multiplo || !v.multiplo) return false;
+    if (v.origem.tipo === 'sistema') return campo.origem === 'pauta_reuniao' && v.origem.chave === 'pauta_reuniao';
+    return v.origem.tipo === 'documento_anterior' && !!v.origem.reuniao_pauta_id;
+  });
+  if (!config.campo_pauta_resolucoes && candidatas.length > 1)
+    throw new BadRequestException('Escolha no modelo o campo de pauta das resoluções.');
+  const campo = config.campo_pauta_resolucoes ? candidatas.find(([id]) => id === config.campo_pauta_resolucoes) : candidatas[0];
+  if (!campo) {
+    const definido = config.campo_pauta_resolucoes ?? (config.campos_pauta?.length === 1 ? config.campos_pauta[0] : undefined);
+    return definido ? { campo_id: definido, itens: [] } : null;
+  }
+  const [campo_id, v] = campo;
+  const itens: ItemPauta[] = [];
+  const lista = 'lista' in v && v.lista;
+  const origem = v.origem.tipo === 'documento_anterior' ? v.origem.reuniao_pauta_id : v.origem.tipo === 'sistema' ? v.origem.registro_id : undefined;
+  if (lista && v.multiplo && origem === reuniao) {
+    const daReuniao = new Set(pauta.map(item => item.id));
+    const vinculos = new Map(lista.vinculos_pauta?.map(v => [v.ocorrencia, v.item_id]));
+    let ordem = 0;
+    (lista.selecao ?? lista.chaves).forEach((id, indice) => {
+      const descricao = String(v.valor[indice]).trim();
+      if (!descricao) return;
+      ordem++;
+      const itemId = typeof id === 'string' ? id : vinculos.get(id);
+      if (itemId && daReuniao.has(itemId)) itens.push({ id: itemId, ordem, descricao });
+    });
+  }
+  return { campo_id, itens };
+}
+
+export function conflitoPautaResolucoes(pauta: ReturnType<typeof pautaDasResolucoes>, resolucoes: ResolucaoInput[] = []) {
+  if (!pauta) return;
+  const ids = new Set(pauta.itens.map(item => item.id));
+  const fora = resolucoes.filter(r => r.item_pauta_id && !ids.has(r.item_pauta_id));
+  if (fora.length) return 'Confira o vínculo com a pauta selecionada: ' + fora.map(r => 'Resolução ' + r.ordem + (r.assunto ? ' — ' + r.assunto : '')).join('; ') + '.';
 }
 
 export function validarResolucoes(versao: VersaoInput, config: ConfiguracaoModelo, reuniao?: ReuniaoInput, pauta: { id: string; descricao: string }[] = [], tipo = 'ATA') {
@@ -75,7 +119,11 @@ export async function salvarResolucoes(
   tx: Tx,
   escopo: { igreja_id: string; contexto_id: string; versao_id: string },
   resolucoes: ResolucaoInput[] = [],
+  anteriores?: { id: string }[],
 ) {
+  const idsDaVersao = new Set(anteriores?.map(r => r.id));
+  if (anteriores && resolucoes.some(r => r.id && !idsDaVersao.has(r.id)))
+    throw new BadRequestException('A resolução informada não pertence a esta versão.');
   if (!resolucoes.length) return;
   const arrolados = await tx.arrolado_documento.findMany({ where: escopo, select: { id: true, pessoa_id: true } });
   const porPessoa = new Map(arrolados.map((p) => [p.pessoa_id, p.id]));
@@ -86,10 +134,11 @@ export async function salvarResolucoes(
       return { arrolado_id, ...escopo };
     });
   for (const r of resolucoes) {
-    const { proponentes_pessoas_ids, dissidentes_pessoas_ids, data_efeito, apuracao, ...dados } = r;
+    const { id: idAnterior, proponentes_pessoas_ids, dissidentes_pessoas_ids, data_efeito, apuracao, ...dados } = r;
     const { id } = await tx.resolucao.create({
       data: {
         ...dados,
+        ...(anteriores && idAnterior && { id: idAnterior }),
         ...escopo,
         data_efeito: data_efeito ? new Date(data_efeito) : null,
         apuracao: apuracao ?? undefined,

@@ -1,9 +1,10 @@
+import { conferirRevisaoPauta, resumoItem, selecionarItens, type AlteracaoLista } from './listas-de-origem';
 import { descreverCampos } from './descritores-campos';
 import { avaliarExigencias } from './exigencias-campos';
 import { valorListaComparecentes } from './comparecimento-ata';
 import { mesaComRetratos } from './mesa-da-ata';
 import { contextoPorExtenso } from './contexto-por-extenso';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { livro_atas } from '@prisma/client';
 import { mesaVigente } from './mesa-assembleia';
 import { textosDeliberacoes } from './deliberacoes';
@@ -22,6 +23,7 @@ type Fontes = {
   contexto?: { id: string; nome: string; sigla: string };
   reuniao?: Reuniao; livro?: livro_atas; previsto: boolean; ata?: boolean; planejamento?: string;
   secretarioLivro?: string; preparador?: string | null; convocante?: string | null; atualizar?: boolean;
+  simularSelecao?: boolean;
   resolverDestinatarios?: (id: string, selecao: SelecaoDestinatarios) => Promise<string[]>;
 };
 type Retrato = { cadastro: string; origem_data?: 'prevista' | 'efetiva'; origem_local?: LocalDocumental['origem']; registro_id?: string; revisao?: number; atualizado_em?: string };
@@ -93,6 +95,8 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     const candidatos = mesaComRetratos(r?.participantes ?? [], v.conteudo).filter(p => p.presente && p.papeis.includes(papel));
     return candidatos.length === 1 ? (candidatos[0].retrato as { nome: string }).nome : null;
   }
+  const pauta = (fontes.previsto || emSessao ? r?.itens_pauta ?? [] : [])
+    .map(item => ({ id: item.id, descricao: limparItemPauta(item.descricao) })).filter(item => item.descricao);
   const valoresFonte: Record<string, unknown> = {
     'contexto.nome': fontes.contexto?.nome, 'contexto.sigla': fontes.contexto?.sigla,
     'documento.assunto': v.assunto, 'documento.data_documento': v.data_documento,
@@ -108,7 +112,6 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     'reuniao.local': local?.nome,
     'reuniao.local_previsto': r?.local_previsto?.nome,
     'reuniao.formato': dados?.formato,
-    'reuniao.itens_pauta.descricoes_em_ordem': (fontes.previsto || emSessao) ? r?.itens_pauta.map(i => limparItemPauta(i.descricao)).filter(Boolean) ?? [] : [],
     'reuniao.participantes.nomes_presentes': [...nomesPresentes.values()].filter(Boolean),
     'mesa.presidente_mesa.nome': mesa('PRESIDENTE'), 'mesa.secretario_mesa.nome': mesa('SECRETARIO'),
     'livro.numero': l?.numero, 'livro.titular': l?.titular, 'livro.serie': l?.serie,
@@ -148,6 +151,13 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     v.conteudo.redator_ata.nome = redator?.nome_completo;
   }
   const saida: Record<string, unknown> = {};
+  const pautasOriginais: ValoresPagina = {};
+  const alteracoes_listas: Record<string, AlteracaoLista> = {};
+  const mesmaFonte = anterior?.modelo_versao_id === v.modelo_versao_id && anterior.reuniao_id === v.reuniao_id;
+  if (anterior && !mesmaFonte && !v.confirmar_troca_origem && Object.values(salvo?.valores ?? {}).some(
+    c => c.origem.tipo === 'sistema' && 'lista' in c && c.lista?.selecao !== undefined))
+    throw new ConflictException('Confirme a troca da origem para substituir a seleção de itens da pauta.');
+
   for (const [id,d] of Object.entries(definicoes)) {
     if (d.manual_do_modelo && !usados.has(id) && !obrigatorios.has(id)) continue;
     if (config.listas_comparecentes?.some(l => l.id === id)) {
@@ -155,6 +165,12 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
       continue;
     }
     if (copiados[id]) { saida[id] = copiados[id]; continue; }
+    const informado = valores[id];
+    const entrada = mesmaFonte && d.origem === 'pauta_reuniao' && !(informado && 'lista' in informado && informado.lista)
+      ? salvos?.[id] ?? informado : informado;
+    const lista = entrada && 'lista' in entrada ? entrada.lista : undefined;
+    if (lista && d.origem !== 'pauta_reuniao')
+      throw new BadRequestException('Este campo não admite seleção de itens da fonte.');
     if (d.origem === 'manual') {
       const valor = valores[id];
       if (!valor) continue;
@@ -197,6 +213,34 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     }
     const chave = [mapa.cadastro, mapa.propriedade, mapa.transformacao].filter(Boolean).join('.');
     const valorAtual = valoresFonte[chave];
+    if (d.origem === 'pauta_reuniao' && r) {
+      let selecao = lista?.selecao;
+      const dadosOrigem = entrada?.origem;
+      if (lista && (entrada?.tipo !== d.tipo || !entrada.multiplo || dadosOrigem?.tipo !== 'sistema' || dadosOrigem.chave !== d.origem ||
+        dadosOrigem.registro_id !== r.id || !dadosOrigem.revisao || dadosOrigem.revisao > r.revisao ||
+        (selecao && (!fontes.ata || dadosOrigem.campo_id !== id))))
+        throw new BadRequestException('Confira a reunião e a revisão da pauta selecionada.');
+      const valoresPauta = pauta.map(item => item.descricao);
+      const chaves = pauta.map(item => item.id);
+      const resumos = valoresPauta.map(resumoItem);
+      if (lista && entrada?.multiplo && dadosOrigem?.tipo === 'sistema' && dadosOrigem.revisao !== r.revisao) {
+        const mudancas = conferirRevisaoPauta(lista, entrada.valor, pauta, resumos);
+        if (mudancas.incluidos.length || mudancas.alterados.length || mudancas.removidos_selecionados.length)
+          alteracoes_listas[id] = mudancas;
+        if (mudancas.removidos_selecionados.length) {
+          if (!fontes.simularSelecao) throw new ConflictException('Revise os itens removidos da pauta antes de salvar ou encaminhar a ata.');
+          const disponiveis = new Set<string | number>(chaves);
+          selecao = selecao?.filter(chave => disponiveis.has(chave));
+        }
+      }
+      const original = { tipo: 'texto', multiplo: true, origem: { tipo: 'sistema', chave: d.origem, ...origem, campo_id: id },
+        ajustado_manualmente: false, valor: valoresPauta, lista: { chaves, resumos } } as const;
+      pautasOriginais[id] = original;
+      const projetado = selecionarItens(valoresPauta, chaves, selecao);
+      saida[id] = { ...original, valor: projetado.valor, lista: { ...projetado.lista, resumos } };
+      continue;
+    }
+    if (lista?.selecao) throw new BadRequestException('Selecione a reunião de origem da pauta.');
     saida[id] = { tipo: d.tipo, multiplo: d.multiplo, valor: valorAtual ?? (d.multiplo ? [] : null),
       origem: { tipo: 'sistema', chave: d.origem, ...(mapa.cadastro !== 'documento' && origem) }, ajustado_manualmente: false };
   }
@@ -210,9 +254,11 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
   const pendencias = avaliarExigencias(config, v.conteudo, !!fontes.ata, numero === null);
   for (const id of desapareceram) {
     const campo = definicoes[id];
+    const valor = valoresResolvidos[id];
+    if (valor && 'lista' in valor && valor.lista?.selecao !== undefined) continue;
     if (campo.origem !== 'manual' && !pendencias.some(p => p.campo_id === id)) {
       pendencias.push({ campo_id: id, motivo: 'valor_indisponivel', destino: 'valor-' + id, mensagem: 'Valor indisponível: ' + campo.nome + '.' });
     }
   }
-  return { valores: valoresResolvidos, apresentacoes, pendencias, data_efetiva_reuniao: diaEfetivo };
+  return { pautasOriginais, alteracoes_listas, valores: valoresResolvidos, apresentacoes, pendencias, data_efetiva_reuniao: diaEfetivo };
 }

@@ -40,7 +40,7 @@ import { arquivoSemVinculoDeExpedicao, PrivateStorageService } from '../private-
 import { assinaturasDisponiveis, cancelarExpedicao, exigirAssinaturas } from './expedicao-estado';
 import { htmlDocumento } from './renderizador';
 import { decodificarImagemDocumental, conferirCargaDeImagem } from './imagens-documentais';
-import { entradaResolucoes, resolucoesDaEntrada, salvarResolucoes, validarResolucoes } from './resolucoes';
+import { conflitoPautaResolucoes, pautaDasResolucoes, entradaResolucoes, resolucoesDaEntrada, salvarResolucoes, validarResolucoes } from './resolucoes';
 import { resolucoesSchema } from './resolucoes.dto';
 
 type LinhaDocumento = Pick<documento,
@@ -61,7 +61,7 @@ function exigeRetomadaDaAta(d: Pick<documento, 'numero_provisorio' | 'encaminhad
 export class DocumentosService {
   constructor(private readonly referencias: ReferenciasAtaService, readonly base: SecretariaBaseService, readonly cadastros: SecretariaCadastrosService, private readonly artefatos: RascunhosService, private readonly storage: PrivateStorageService, private readonly livros: LivrosService) {}
 
-  async validarVersao(tx: Tx, a: AtorSecretaria, contexto: string, documento: string, v: dto.VersaoInput, anterior?: Pick<documento_versao, 'id' | 'conteudo' | 'modelo_versao_id' | 'reuniao_id' | 'motivador_id' | 'livro_id'>, restrito = false, numero: number | null = null, novoDocumento = false, opcoes: { sugerirSignatarios?: boolean; preparar?: boolean; convocante?: string | null; previa?: boolean } = {}) {
+  async validarVersao(tx: Tx, a: AtorSecretaria, contexto: string, documento: string, v: dto.VersaoInput, anterior?: Pick<documento_versao, 'id' | 'conteudo' | 'modelo_versao_id' | 'reuniao_id' | 'motivador_id' | 'livro_id'>, restrito = false, numero: number | null = null, novoDocumento = false, opcoes: { sugerirSignatarios?: boolean; preparar?: boolean; convocante?: string | null; previa?: boolean; simularSelecao?: boolean } = {}) {
     const atualId = anterior?.id;
     // O resultado pode sinalizar o desaparecimento de um campo da origem substituída.
     if (anterior?.reuniao_id && anterior.reuniao_id !== v.reuniao_id) await this.cadastros.reuniao(tx, a, anterior.reuniao_id);
@@ -202,7 +202,7 @@ export class DocumentosService {
         v.conteudo.anexos.push({ arquivo_id: imagem.arquivo_id, nome: imagem.descricao.trim() || 'Imagem do documento' });
       }
     }
-    const copiados = opcoes.sugerirSignatarios && !v.motivador_id ? {} : await resolverOrigem(tx, this.base, a, contexto, restrito, config, v, atualId, m.tipo === 'ATA' ? v.reuniao_id ?? undefined : undefined, novoDocumento);
+    const { originais, copiados } = opcoes.sugerirSignatarios && !v.motivador_id ? { originais: {}, copiados: {} } : await resolverOrigem(tx, this.base, a, contexto, restrito, config, v, atualId, m.tipo === 'ATA' ? v.reuniao_id ?? undefined : undefined, novoDocumento);
 
     const escolha = v.conteudo.numeracao_minuta;
     if (escolha) {
@@ -215,6 +215,7 @@ export class DocumentosService {
       contexto: c, reuniao, livro: vinculo?.livro, previsto: edital, ata: m.tipo === 'ATA',
       planejamento: edital && reuniao ? planejamentoDaReuniao(reuniao) : undefined,
       secretarioLivro: secretarioLivro?.pessoa_id, preparador, convocante: edital ? opcoes.convocante ?? (!anterior && !opcoes.preparar ? preparador : null) : null,
+      simularSelecao: opcoes.simularSelecao,
       atualizar: !!v.atualizar_fontes || opcoes.previa,
       resolverDestinatarios: async (id, selecao) => {
         const campo = await campoDestinatarios(tx, a.igreja_id, config.definicoes);
@@ -222,6 +223,9 @@ export class DocumentosService {
         return resolverDestinatarios(tx, await this.base.operador(tx, a), this.base.atuacao, v.data_documento, id, selecao);
       },
     }, copiados, numeroPrevia, anterior);
+    const pautaResolucoes = m.tipo === 'ATA' ? pautaDasResolucoes(config, v.conteudo, reuniao?.id, reuniao?.itens_pauta ?? []) : null;
+    const conflitoPauta = conflitoPautaResolucoes(pautaResolucoes, v.resolucoes);
+    if (conflitoPauta && !opcoes.simularSelecao) throw new BadRequestException({ message: conflitoPauta, destino: 'resolucoes' });
     const arquivos = v.conteudo.anexos.map(p => p.arquivo_id);
     if (arquivos.length > 50) throw new BadRequestException('Até 50 anexos por versão.');
     if (new Set(arquivos).size !== arquivos.length) throw new BadRequestException('Anexo duplicado.');
@@ -264,7 +268,7 @@ export class DocumentosService {
       if (v.atualizar_fontes && (await fonteConferida(identificacao)).impressao.sha256 !== v.atualizar_fontes)
         throw new ConflictException('O conteúdo da prévia mudou. Confira novamente antes de salvar.');
     };
-    return { reuniao, numeroPrevia, quorumApurado, conferirPrevia, m, config, c, vinculo, abertura, conferencia, campos, fonteConferida, retratos };
+    return { pautaResolucoes, conflitoPauta, originais, reuniao, numeroPrevia, quorumApurado, conferirPrevia, m, config, c, vinculo, abertura, conferencia, campos, fonteConferida, retratos };
   }
 
   async salvarArroladosAnexos(tx: Tx, a: AtorSecretaria, versaoId: string, contexto: string, conteudo: dto.VersaoInput['conteudo'], conferidos?: Awaited<ReturnType<typeof retratosArrolados>>) {
@@ -370,7 +374,8 @@ export class DocumentosService {
   }
 
   private async respostaPrevia(tx: Tx, a: AtorSecretaria, versao: dto.VersaoInput, validacao: Awaited<ReturnType<DocumentosService['validarVersao']>>, numero: string, incluirHtml: boolean, inicio: number, somenteConsulta = false) {
-    const { campos, fonteConferida, retratos, config, c } = validacao;
+    const { fonteConferida, retratos, config, c } = validacao;
+    const { pautasOriginais, ...campos } = validacao.campos;
     const { fonte, arquivos, impressao } = await fonteConferida(numero);
     let html: string | undefined;
     if (incluirHtml && !versao.conteudo.composicao) {
@@ -399,8 +404,13 @@ export class DocumentosService {
         if (typeof detalhe === 'object' && 'destino' in detalhe && typeof detalhe.destino === 'string') destinoPendencia = detalhe.destino;
       }
     }
-    return { descritores: descreverCampos(config, versao.conteudo, versao.motivador_id, { tipo: somenteConsulta ? 'consulta' : 'secretaria' }, validacao.m.finalidade),
-      comparecimento: versao.conteudo.comparecimento, pendencia_leitura: pendenciaLeitura, destino_pendencia: destinoPendencia, numero_previa: validacao.numeroPrevia, assinatura: impressao.sha256, ...campos, apresentacoes, impressao, html, planejamento_origem: versao.conteudo.planejamento_origem,
+    const fluxo = somenteConsulta ? { tipo: 'consulta' as const } : {
+      tipo: 'secretaria' as const, ata: validacao.m.tipo === 'ATA',
+      listasOriginais: { ...validacao.originais, ...pautasOriginais },
+      destinatarios: (await campoDestinatarios(tx, a.igreja_id, config.definicoes))?.id,
+    };
+    return { pauta_resolucoes: validacao.pautaResolucoes, descritores: descreverCampos(config, versao.conteudo, versao.motivador_id, fluxo, validacao.m.finalidade),
+      comparecimento: versao.conteudo.comparecimento, pendencia_leitura: validacao.conflitoPauta ?? pendenciaLeitura, destino_pendencia: validacao.conflitoPauta ? 'resolucoes' : destinoPendencia, numero_previa: validacao.numeroPrevia, assinatura: impressao.sha256, ...campos, apresentacoes, impressao, html, planejamento_origem: versao.conteudo.planejamento_origem,
       efetivos: versao.conteudo.efetivos, quorum_apurado: validacao.quorumApurado, campos_texto: versao.conteudo.campos, arrolados: apresentacaoArrolados(retratos) };
   }
 
@@ -413,7 +423,7 @@ export class DocumentosService {
       const modelo = await tx.modelo_documento_versao.findFirst({ where: { id: versao.modelo_versao_id, contexto_id: contexto, igreja_id: a.igreja_id }, select: { configuracao: true } });
       if (!modelo) throw new NotFoundException('Modelo indisponível no contexto.');
       await this.base.autorizarModelo(tx, a, contexto, modelo.configuracao, acao);
-      const validacao = await this.validarVersao(tx, a, contexto, '', versao, undefined, restrito, null, true, { previa: true, preparar: acao === 'preparar' });
+      const validacao = await this.validarVersao(tx, a, contexto, '', versao, undefined, restrito, null, true, { previa: true, simularSelecao: true, preparar: acao === 'preparar' });
       return this.respostaPrevia(tx, a, versao, validacao, identificacaoDocumento({ numero: null, ano: null, sigla: null, identificacao_livro: null }), incluir_html, inicio);
     }, { isolationLevel: 'RepeatableRead' });
   }
@@ -429,7 +439,7 @@ export class DocumentosService {
       await this.base.autorizarModelo(tx, a, d.contexto_id, atual.modelo.configuracao, 'editar', true);
       versao.resolucoes ??= entradaResolucoes(atual.resolucoes);
       delete versao.atualizar_fontes;
-      const validacao = await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero, false, { previa: true });
+      const validacao = await this.validarVersao(tx, a, d.contexto_id, id, versao, atual, d.restrito, d.numero, false, { previa: true, simularSelecao: true });
       if (validacao.m.id !== atual.modelo.id) await this.base.autorizarModelo(tx, a, d.contexto_id, validacao.config, 'criar');
       return this.respostaPrevia(tx, a, versao, validacao, identificacaoDocumento(d), incluir_html, inicio, exigeRetomadaDaAta(d, atual));
     }, { isolationLevel: 'RepeatableRead' });
@@ -524,7 +534,7 @@ export class DocumentosService {
       const escopo = { versao_id: atual.id, igreja_id: a.igreja_id, contexto_id: d.contexto_id };
       await tx.resolucao.deleteMany({ where: escopo });
       await this.salvarArroladosAnexos(tx, a, atual.id, d.contexto_id, versao.conteudo, retratos);
-      await salvarResolucoes(tx, escopo, versao.resolucoes);
+      await salvarResolucoes(tx, escopo, versao.resolucoes, atual.resolucoes);
       await tx.documento.update({ where: { id }, data: { encaminhado_em: null, revisao: { increment: 1 } } });
       return { id, revisao: d.revisao + 1 };
     });
@@ -564,7 +574,7 @@ export class DocumentosService {
       this.livros.conferirSecretarioAbertura(abertura, entrada.conteudo.arrolados);
     }
     const competenciaTermo = await this.conferirRequisitos(tx, a, entrada, validacao);
-    return { atual, entrada, config, c, vinculo, competenciaTermo, fonteConferida, retratos };
+    return { atual, entrada, config, c, vinculo, competenciaTermo, fonteConferida, retratos, pautaResolucoes: validacao.pautaResolucoes };
   }
 
   private async conferirRequisitos(tx: Tx, a: AtorSecretaria, entrada: dto.VersaoInput,
@@ -763,7 +773,7 @@ export class DocumentosService {
         }
         d.ano = ano;
       }
-      const { atual, entrada, c, vinculo, competenciaTermo, fonteConferida, retratos } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar');
+      const { atual, entrada, c, vinculo, competenciaTermo, fonteConferida, retratos, pautaResolucoes } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar');
       // Uma mudança de valor visível, inclusive a primeira numeração, altera a revisão lida.
       const salvos = (atual.conteudo as dto.VersaoInput['conteudo']).valores;
       if (operacao === 'encaminhar' && !d.identificacao_livro) d.sigla ??= c.orgao?.sigla ?? c.sigla;
@@ -849,6 +859,7 @@ export class DocumentosService {
         await this.artefatos.incorporarImagens(fonte);
         const fuso = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id }, select: { fuso_iana: true } });
         const fonteCongelada = {
+          ...(pautaResolucoes && { pauta_resolucoes: pautaResolucoes }),
           impressao: fonte.impressao, fuso_iana: fuso?.fuso_iana ?? 'UTC', renderizacao: fonte,
           igreja, contexto: {
             id: c.id, tipo: c.tipo, nome: nomeContexto, sigla: d.sigla ?? c.orgao?.sigla ?? c.sigla,

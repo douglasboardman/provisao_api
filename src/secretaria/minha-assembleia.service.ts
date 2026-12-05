@@ -12,7 +12,7 @@ import { AcessoAssembleiaService, type CredencialAssembleia } from './acesso-ass
 import { SecretariaCadastrosService } from './secretaria-cadastros.service';
 import { json, type Tx } from './secretaria-base.service';
 import * as dto from './secretaria.dto';
-import { entradaResolucoes, incluirResolucoes, salvarResolucoes, validarResolucoes } from './resolucoes';
+import { conflitoPautaResolucoes, pautaDasResolucoes, entradaResolucoes, incluirResolucoes, salvarResolucoes, validarResolucoes } from './resolucoes';
 import { resolucoesSchema } from './resolucoes.dto';
 import { ocorrencias, paginaTextoSchema, valoresPaginaSchema } from './composicao-pagina';
 import { classificarPresentesDaMesa, resolverComparecimento, sincronizarPresencasDaMesa } from './comparecimento-ata';
@@ -221,7 +221,7 @@ export class MinhaAssembleiaService {
             (conteudo.comparecimento?.listas[l.id] ?? []).filter(id => pessoas.has(id))])),
           resolucoes: entradaResolucoes(ata.resolucoes),
           politica: config.resolucoes,
-          pauta: r.itens_pauta.map((p) => ({ id: p.id, ordem: p.ordem, descricao: p.descricao })),
+          pauta: pautaDasResolucoes(config, conteudo, r.id, r.itens_pauta)?.itens ?? r.itens_pauta.map((p) => ({ id: p.id, ordem: p.ordem, descricao: p.descricao })),
           anexos: conteudo.anexos,
         };
       },
@@ -269,9 +269,12 @@ export class MinhaAssembleiaService {
     };
     const copiados = Object.fromEntries(Object.entries(conteudo.valores ?? {}).filter(([, campo]) => campo.origem.tipo === 'documento_anterior'));
     await resolverComparecimento(tx, s.r, contexto.orgao, dto.reuniaoDadosSchema.parse(s.r.dados), config, conteudo);
-    const campos = await prepararCampos(tx, g.igreja_id, config, versao, { reuniao: s.r, livro: ata.livro ?? undefined,
+    const { pautasOriginais: _, ...campos } = await prepararCampos(tx, g.igreja_id, config, versao, { reuniao: s.r, livro: ata.livro ?? undefined,
       contexto: { id: contexto.id, nome: contexto.orgao?.nome ?? contexto.nome, sigla: contexto.orgao?.sigla ?? contexto.sigla },
       previsto: false, ata: true, preparador: conteudo.autores_origem?.preparador, convocante: conteudo.autores_origem?.convocante }, copiados, doc.numero);
+    const pauta = pautaDasResolucoes(config, conteudo, s.r.id, s.r.itens_pauta);
+    const conflito = conflitoPautaResolucoes(pauta, rs);
+    if (conflito) throw new BadRequestException(conflito);
     const retratos = await retratosArrolados(tx, g.igreja_id, contexto.orgao_id, conteudo.arrolados);
     return { campos, retratos };
   }
@@ -383,7 +386,7 @@ export class MinhaAssembleiaService {
       const { ata, g } = s;
       const escopo = { versao_id: ata.id, igreja_id: g.igreja_id, contexto_id: g.contexto_id };
       await tx.resolucao.deleteMany({ where: escopo });
-      await salvarResolucoes(tx, escopo, v.resolucoes);
+      await salvarResolucoes(tx, escopo, v.resolucoes, ata.resolucoes);
       await this.atualizarCampos(tx, s, v.resolucoes);
       return this.auditar(tx, g, 'SALVAR', v.revisao);
     });

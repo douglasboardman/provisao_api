@@ -4,12 +4,33 @@ import type { Exigencia } from './exigencias-campos';
 import type { ConfiguracaoModelo, VersaoInput } from './secretaria.dto';
 import { usosCamposModelo, type UsoCampoModelo } from './usos-campos-modelo';
 
-type Fluxo = { tipo: 'consulta' } | { tipo: 'secretaria' }
+type Fluxo = { tipo: 'consulta' } | { tipo: 'secretaria'; ata?: boolean; destinatarios?: string; listasOriginais?: ValoresPagina }
   | { tipo: 'mesa'; presencasAbertas: boolean; codigosEditaveis: string[] };
 type Procedencia = 'manual' | 'sistema' | 'comparecimento' | 'aguardando_origem' | 'recebido' | 'recebido_ajustado' | 'codigo';
+type OperacaoLista = 'editar_itens' | 'ajustar_redacao' | 'selecionar_itens' | 'classificar_comparecentes' | 'editar_destinatarios' | 'editar_deliberacoes';
+
+function operacoesLista(uso: Extract<UsoCampoModelo, { campo_id: string }>, valor: ValoresPagina[string] | undefined,
+  fluxo: Fluxo, acao: Descritor['acao'], resolucoes: ConfiguracaoModelo['resolucoes']): OperacaoLista[] {
+  if (fluxo.tipo === 'consulta') return [];
+  if (uso.fonte.tipo === 'comparecimento') return acao === 'classificar' ? ['classificar_comparecentes'] : [];
+  if (valor?.origem.tipo === 'documento_anterior') return acao === 'ajustar' ? ['selecionar_itens', 'ajustar_redacao'] : [];
+  if (uso.definicao.origem === 'presentes') {
+    const aberta = fluxo.tipo === 'secretaria' ? fluxo.ata : fluxo.presencasAbertas;
+    return aberta ? ['classificar_comparecentes'] : [];
+  }
+  if (uso.definicao.origem === 'deliberacoes_reuniao') return resolucoes !== 'NAO_PERMITE' && (fluxo.tipo === 'mesa' || fluxo.ata) ? ['editar_deliberacoes'] : [];
+  if (uso.definicao.origem === 'pauta_reuniao')
+    return fluxo.tipo === 'secretaria' && fluxo.ata && valor && 'lista' in valor && valor.lista ? ['selecionar_itens'] : [];
+  if (acao !== 'preencher') return [];
+  if ((fluxo.tipo === 'secretaria' && uso.campo_id === fluxo.destinatarios) ||
+    (valor?.origem.tipo === 'manual' && 'destinatarios' in valor.origem)) return ['editar_destinatarios'];
+  return ['editar_itens'];
+}
 export interface Descritor {
   escopo: UsoCampoModelo['escopo'];
   fonte: 'manual' | 'sistema' | 'comparecimento' | 'documento_anterior' | 'codigo';
+  operacoes_lista?: OperacaoLista[];
+  itens_disponiveis?: { chave: string | number; valor: string | number | boolean }[];
   redacao: boolean;
   procedencia: Procedencia;
   origem: ValoresPagina[string]['origem'] | null;
@@ -50,10 +71,18 @@ export function descreverCampos(config: ConfiguracaoModelo, conteudo: VersaoInpu
         !(aguarda && config.motivador === 'OBRIGATORIO') && (!redacao || noTexto || obrigatorio)) acao = 'preencher';
     }
     let procedencia: Procedencia = uso.definicao.origem === 'manual' ? 'manual' : 'sistema';
-    if (recebido) procedencia = valor?.ajustado_manualmente ? 'recebido_ajustado' : 'recebido';
+    const selecaoLocal = valor && 'lista' in valor && valor.lista?.selecao !== undefined;
+    if (recebido) procedencia = valor?.ajustado_manualmente || selecaoLocal ? 'recebido_ajustado' : 'recebido';
     else if (aguarda) procedencia = 'aguardando_origem';
     else if (fonte === 'comparecimento') procedencia = 'comparecimento';
+    const operacoes = uso.definicao.multiplo ? operacoesLista(uso, valor, fluxo, acao, config.resolucoes) : undefined;
+    const original = fluxo.tipo === 'secretaria' ? fluxo.listasOriginais?.[id] : undefined;
+    const chaves = original && 'lista' in original ? original.lista?.chaves : undefined;
     descritores[id] = {
+      ...(operacoes && { operacoes_lista: operacoes }),
+      ...(operacoes?.includes('selecionar_itens') && original?.multiplo && chaves && {
+        itens_disponiveis: original.valor.map((valor, i) => ({ chave: chaves[i], valor })),
+      }),
       escopo: uso.escopo, fonte, redacao, procedencia, origem, preenchido, exigencia: uso.exigencia, no_texto: noTexto, obrigatorio, acao,
     };
   }

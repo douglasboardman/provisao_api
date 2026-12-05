@@ -30,6 +30,7 @@ const teor = z.string().trim().min(1).max(20000).nullable().default(null);
 
 const resolucaoSchema = z
   .object({
+    id: z.uuid().optional(),
     item_pauta_id: z.uuid().nullable().optional(),
     referencia_texto_id: z.uuid().transform(id => id.toLowerCase()).optional(),
     ordem: z.number().int().min(1).max(1000000),
@@ -61,6 +62,10 @@ const resolucaoSchema = z
 export const resolucoesSchema = z
   .array(resolucaoSchema)
   .max(100)
+  .refine(rs => {
+    const ids = rs.flatMap(r => r.id ? [r.id] : []);
+    return new Set(ids).size === ids.length;
+  }, 'Uma resolução só pode constar uma vez na versão.')
   .refine((rs) => new Set(rs.map((r) => r.ordem)).size === rs.length, 'A ordem da resolução deve ser única na versão.')
   .refine((rs) => JSON.stringify(rs).length <= 200000, 'As resoluções excedem o limite de conteúdo da versão.');
 

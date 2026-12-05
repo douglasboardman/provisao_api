@@ -323,7 +323,7 @@ async function imprimirComNotas(page: import('playwright').Page, comp: Composica
   const estiloNota = comp.ordem_notas ? estiloNotaOrdenada : estiloParteNota;
   await page.evaluate(estilo => {
     const css = document.createElement('style');
-    css.textContent = '@page{size:A4;margin:0} main{display:flow-root} sup[data-nota]::before{content:"\u2060"} sup[data-nota]{font-size:.72em;line-height:0;vertical-align:baseline;position:relative;top:-.45em}';
+    css.textContent = '@page{size:A4;margin:0} main,.regiao>section{display:flow-root} sup[data-nota]::before{content:"\u2060"} sup[data-nota]{font-size:.72em;line-height:0;vertical-align:baseline;position:relative;top:-.45em}';
     document.head.append(css);
     const main = document.querySelector('main')!;
     const selo = document.querySelector('body > small');

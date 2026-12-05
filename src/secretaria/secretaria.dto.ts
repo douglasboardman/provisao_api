@@ -72,6 +72,8 @@ export const configuracaoSchema = z.object({
   campos_obrigatorios: z.array(codigo).max(50), papeis_obrigatorios: z.array(codigo).max(30),
   cargos_obrigatorios: z.array(z.uuid()).max(30),
   tipos_campos: z.record(codigo, tipoCampo).refine(v => Object.keys(v).length <= 50, 'Até 50 campos tipados.').optional(),
+  campo_pauta_resolucoes: z.uuid().optional(),
+  campos_pauta: z.array(z.uuid()).max(100).optional(),
   antecedentes: z.array(regraAntecedente).max(30).optional(),
   definicoes: z.record(z.uuid(), definicaoCampoModelo).optional(), obrigatorios_biblioteca: z.array(z.uuid()).max(100).optional(),
   obrigatorios_no_texto: z.array(z.uuid()).max(100).optional(),

@@ -1,3 +1,4 @@
+import { avaliarExigencias } from './exigencias-campos';
 import { descreverCampos } from './descritores-campos';
 import { pendenciasConteudo } from './pendencias-tramitacao';
 import { randomUUID } from 'node:crypto';
@@ -117,6 +118,23 @@ describe('Campos manuais do modelo', () => {
     modelo.obrigatorios_biblioteca = [campo];
     expect(descritor().exigencia).toBe('documento');
     expect(faltas()).toHaveLength(1);
+  });
+
+  it('confere a posição na sequência efetiva também nas notas e só exige posições obrigatórias', () => {
+    const { modelo, versao } = dados('pessoa', ana);
+    modelo.definicoes![campo] = { nome: 'Pauta', tipo: 'texto', multiplo: true, origem: 'manual' };
+    versao.conteudo.valores = { [campo]: { tipo: 'texto', multiplo: true, origem: { tipo: 'manual' },
+      ajustado_manualmente: true, valor: ['Abertura', 'Eleição'] } };
+    const nota = randomUUID();
+    versao.conteudo.composicao!.notas = { [nota]: { texto: '', trechos: [{ ...ocorrencia, indice: 2 }] } };
+    const conferir = () => avaliarExigencias(modelo, versao.conteudo, true);
+    expect(conferir()).toEqual([]);
+    modelo.obrigatorios_no_texto = [campo];
+    expect(conferir()[0].mensagem).toContain('na posição 3');
+    modelo.obrigatorios_biblioteca = [campo];
+    expect(conferir()[0].mensagem).toContain('na posição 3');
+    versao.conteudo.composicao!.notas[nota].trechos = [{ ...ocorrencia, indice: 1 }];
+    expect(conferir()).toEqual([]);
   });
 
   it('distingue o vínculo opcional em aberto, o preenchimento local e o ajuste de um valor recebido', () => {
