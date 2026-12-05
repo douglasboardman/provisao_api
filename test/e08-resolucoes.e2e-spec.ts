@@ -638,34 +638,14 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     expect(texto.indexOf('Encerramento da pauta')).toBeGreaterThan(texto.indexOf('\f'));
   }, 120_000);
 
-  it('classifica sem alterar a versão e encontra sinônimos e transcrições por fontes distintas', async () => {
+  it('encontra deliberações por assunto e transcrições por texto e pessoa', async () => {
     const base = 'consultas/deliberacoes';
     const pesquisar = (q: string) => http('get', base + '?contexto=todos&' + q, 'membro').expect(200);
-    const dados = { nome: 'Conservação predial', sinonimos: ['Zeladoria'], revisao: 0, idempotencia: randomUUID() };
-    await http('post', base + '/temas', 'membro').send(dados).expect(403);
-    const tema = (await http('post', base + '/temas').send(dados).expect(201)).body.id;
-    expect((await http('post', base + '/temas').send(dados).expect(201)).body.id).toBe(tema);
-    await http('post', base + '/temas').send({ ...dados, nome: 'conservacao predial', idempotencia: randomUUID() }).expect(409);
-    await http('patch', base + '/temas/' + tema).send({ ...dados, sinonimos: ['Zeladoria', 'Benfeitorias'], revisao: 1, idempotencia: randomUUID() }).expect(200);
-    await http('patch', base + '/temas/' + tema).send({ ...dados, revisao: 1, idempotencia: randomUUID() }).expect(409);
     const id = (await criar(versao([{ ...resolucao(), assunto: 'Pintura das salas' }])).expect(201)).body.id;
     const d = await aprovar(id);
     const v = d.versoes[0];
     const r = v.resolucoes[0].id;
-    const origem = 'documentos/' + id + '/versoes/' + v.id;
-    const classificar = origem + '/resolucoes/' + r + '/temas/' + tema;
-    const atribuir = { vinculado: true, idempotencia: randomUUID() };
-    await http('put', classificar, 'membro').send(atribuir).expect(403);
-    await http('put', classificar).send(atribuir).expect(200);
-    await http('put', classificar).send(atribuir).expect(200);
-    const historico = (await http('get', origem + '/temas','membro').expect(200)).body;
-    expect(historico).toMatchObject({ editar: false, vinculos: [{ resolucao_id: r, tema: { id: tema }, responsavel: { nome_usuario: 'gestor' } }] });
-    expect((await pesquisar('q=zeladoria')).body).toMatchObject({ total: 1, itens: [{ id: r, campo: 'Tema', temas: ['Conservação predial'] }] });
-    expect((await pesquisar('tema=' + tema + '&q=pintura')).body.total).toBe(1);
-    expect((await pesquisar('tema=' + randomUUID())).body.total).toBe(0);
-    const antes = (await http('get', 'documentos/' + id).expect(200)).body;
-    expect(antes.versoes[0].fonte_congelada).toEqual(v.fonte_congelada);
-    expect(antes.revisao).toBe(d.revisao);
+    expect((await pesquisar('q=pintura')).body).toMatchObject({ total: 1, itens: [{ id: r, campo: 'Assunto' }] });
     const pdf = await PDFDocument.create();
     pdf.addPage().drawText('Assembleia e conservacao das claraboias');
     const arquivo = await request(app.getHttpServer()).post('/arquivos-privados').set('Cookie', cookies.get('gestor')!)
@@ -693,8 +673,6 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     expect((await pesquisar('q=claraboias&pessoa=' + observador + '&vinculo=proponente')).body.transcricoes.total).toBe(0);
     expect((await pesquisar('q=claraboias&resultado=APROVADA')).body.transcricoes.total).toBe(0);
     expect((await pesquisar('q=claraboias&pagina_textos=1')).body.transcricoes).toMatchObject({ itens: [], total: 1 });
-    await http('put', classificar).send({ vinculado: false, idempotencia: randomUUID() }).expect(200);
-    expect((await pesquisar('q=zeladoria')).body.total).toBe(0);
   });
 
   it('consulta deliberações por texto e vínculo com conta comum do Conselho', async () => {
@@ -719,7 +697,7 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     process.env.FEATURE_CONSULTA_DELIBERACOES = 'false';
     try {
       expect((await navegacao()).body.permissoes['consulta-deliberacoes']).toEqual([]);
-      for (const rota of [base, base + '/pessoas?q=maria', base + '/temas'])
+      for (const rota of [base, base + '/pessoas?q=maria'])
         await http('get', rota, 'membro').expect(404);
       await http('get', 'documentos/' + id, 'membro').expect(200);
     } finally {

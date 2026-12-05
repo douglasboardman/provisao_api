@@ -17,7 +17,6 @@ import { PrivateStorageService } from '../private-storage/private-storage.servic
 import { RascunhosService } from './rascunhos.service';
 import { z } from 'zod';
 import { validar } from './secretaria.dto';
-import { TemasDeliberacoesService } from './temas-deliberacoes.service';
 import { ConsultaDeliberacoesService } from './consulta-deliberacoes.service';
 import { AtuacaoService } from './atuacao.service';
 import { AtasLegadasService } from './atas-legadas.service';
@@ -29,7 +28,7 @@ type RequestSecretaria = { user: AtorSecretaria };
 @UseGuards(AuthGuard, RolesGuard, SecretariaGuard)
 @Roles(Perfil.ADMINISTRADOR, Perfil.AUDITOR, Perfil.COMUM)
 export class SecretariaController {
-  constructor(readonly cadastros: SecretariaCadastrosService, readonly documentos: DocumentosService, readonly storage: PrivateStorageService, readonly rascunhos: RascunhosService, readonly atuacao: AtuacaoService, readonly temas: TemasDeliberacoesService, readonly consultaDeliberacoes: ConsultaDeliberacoesService, readonly atasLegadas: AtasLegadasService) {}
+  constructor(readonly cadastros: SecretariaCadastrosService, readonly documentos: DocumentosService, readonly storage: PrivateStorageService, readonly rascunhos: RascunhosService, readonly atuacao: AtuacaoService, readonly consultaDeliberacoes: ConsultaDeliberacoesService, readonly atasLegadas: AtasLegadasService) {}
   @Post('imagens')
   @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }))
@@ -76,37 +75,6 @@ export class SecretariaController {
   vincularLivroLegado(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() dados: unknown) {
     return this.atasLegadas.vincularLivro(req.user, id, dados);
   }
-  @ConsultaContextualAtas()
-  @UseGuards(ConsultaDeliberacoesGuard)
-  @Get('consultas/deliberacoes/temas')
-  @Header('Cache-Control', 'private, no-store')
-  temasConsulta(@Request() req: RequestSecretaria) { return this.temas.catalogo(req.user); }
-
-  @OperacaoContextual()
-  @Post('consultas/deliberacoes/temas')
-  criarTema(@Request() req: RequestSecretaria, @Body() dados: unknown) {
-    return this.temas.salvarTema(req.user, null, dados);
-  }
-
-  @OperacaoContextual()
-  @Patch('consultas/deliberacoes/temas/:id')
-  editarTema(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() dados: unknown) {
-    return this.temas.salvarTema(req.user, id, dados);
-  }
-
-  @ConsultaContextualAtas()
-  @Get('documentos/:id/versoes/:versao/temas')
-  @Header('Cache-Control', 'private, no-store')
-  temasDaVersao(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string,
-    @Param('versao', ParseUUIDPipe) versao: string) { return this.temas.classificacoes(req.user, id, versao); }
-
-  @OperacaoContextual()
-  @Put('documentos/:id/versoes/:versao/resolucoes/:resolucao/temas/:tema')
-  atribuirTema(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Param('versao', ParseUUIDPipe) versao: string,
-    @Param('resolucao', ParseUUIDPipe) resolucao: string, @Param('tema', ParseUUIDPipe) tema: string, @Body() dados: unknown) {
-    return this.temas.classificar(req.user, id, versao, resolucao, tema, dados);
-  }
-
   @ConsultaContextualAtas()
   @UseGuards(ConsultaDeliberacoesGuard)
   @Get('consultas/deliberacoes')

@@ -1695,13 +1695,6 @@ integracao('E09 – referências documentais', () => {
       ],
     });
     const versao = detalhe.versoes[0].id;
-    const temasVersao = documento + '/versoes/' + versao + '/temas';
-    const tema = (await http('post', '/secretaria/consultas/deliberacoes/temas', 'secretariaInstitucional')
-      .send({ nome: 'Recepção de membros', sinonimos: ['Acolhimento'], revisao: 0, idempotencia: randomUUID() }).expect(201)).body.id;
-    const atribuicao = documento + '/versoes/' + versao + '/resolucoes/' + detalhe.versoes[0].resolucoes[0].id + '/temas/' + tema;
-    const pedidoTema = { vinculado: true, idempotencia: randomUUID() };
-    await http('put', atribuicao, 'secretariaInstitucional').send(pedidoTema).expect(200);
-    await http('get', temasVersao, 'secretarioOutra').expect(404);
     const selecao = '/oficiais/indicacoes/selecao-atas';
     const filtros = { tipo: 'CONSELHO', assunto: 'histórica', de: data, ate: data, contexto: conselho,
       pauta: 'liberação', arrolado: 'de teste', pagina: '0' };
@@ -1821,12 +1814,6 @@ integracao('E09 – referências documentais', () => {
     expect((await editar('secretariaInstitucional', decisao).expect(200)).body).toEqual(salva);
     await editar('secretariaInstitucional', { idempotencia: randomUUID() }).expect(409);
     const corrigida = (await http('get', documento, 'secretariaInstitucional').expect(200)).body;
-    expect((await http('get', temasVersao, 'secretariaInstitucional').expect(200)).body)
-      .toMatchObject({ editar: false, vinculos: [{ tema: { id: tema } }] });
-    expect((await http('get', documento + '/versoes/' + corrigida.versoes[1].id + '/temas', 'secretariaInstitucional').expect(200)).body)
-      .toMatchObject({ editar: true, vinculos: [] });
-    await http('put', atribuicao, 'secretariaInstitucional').send(pedidoTema).expect(403);
-    expect((await http('get', '/secretaria/consultas/deliberacoes?tema=' + tema, 'secretariaInstitucional').expect(200)).body.total).toBe(0);
     expect(corrigida.versao_atual).toBe(2);
     expect(corrigida.versoes[0]).toMatchObject({ id: versao, conteudo: { teor: entrada.teor } });
     expect(corrigida.versoes[1]).toMatchObject({

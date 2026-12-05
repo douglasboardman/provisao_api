@@ -9,7 +9,7 @@ import { acessoInstitucionalAtas } from './sigilo-ata';
 
 const contexto = z.union([z.uuid(), z.literal('conselho'), z.literal('todos')]).default('conselho');
 const filtros = z.object({
-  contexto, tema: z.uuid().optional(), q: z.string().trim().min(1).max(255).optional(), pessoa: z.uuid().optional(),
+  contexto, q: z.string().trim().min(1).max(255).optional(), pessoa: z.uuid().optional(),
   vinculo: z.enum(['arrolado', 'proponente', 'dissidente']).default('arrolado'),
   resultado: z.enum(resolucao_resultado).optional(), de: z.iso.date().optional(), ate: z.iso.date().optional(),
   pagina_textos: z.string().regex(/^\d{1,6}$/).transform(Number).default(0),
@@ -75,7 +75,7 @@ export class ConsultaDeliberacoesService {
   }
 
   private async transcricoes(tx: Tx, atas: Prisma.Sql, f: z.infer<typeof filtros>) {
-    if ((!f.q && !f.pessoa) || f.resultado || f.tema || f.vinculo !== 'arrolado')
+    if ((!f.q && !f.pessoa) || f.resultado || f.vinculo !== 'arrolado')
       return { total: 0, itens: [], pagina: f.pagina_textos };
     const termo = Prisma.sql`plainto_tsquery(${idioma}, ${f.q ?? ''})`;
     const data = Prisma.sql`coalesce(${dataReuniaoAta}, to_char(v.data_documento, 'YYYY-MM-DD'))`;
@@ -127,16 +127,10 @@ export class ConsultaDeliberacoesService {
       const atas = await this.atas(tx, ator, f.contexto);
       const data = Prisma.sql`coalesce(${dataReuniaoAta}, to_char(v.data_documento, 'YYYY-MM-DD'))`;
       const pesquisa = f.q ? Prisma.sql`CROSS JOIN LATERAL (
-        SELECT campo, valor, prioridade FROM (
-          SELECT * FROM (VALUES
+        SELECT campo, valor, prioridade FROM (VALUES
           ('Assunto', r.assunto, 4), ('Texto deliberado', r.texto_deliberado, 3),
           ('Item de pauta', pauta.descricao, 2), ('Proposta', r.texto_proposta, 1)
-          ) AS texto(campo, valor, prioridade)
-          UNION ALL
-          SELECT 'Tema', t.nome || coalesce(' · ' || nullif(array_to_string(t.sinonimos, ', '), ''), ''), 2
-          FROM tema_resolucao tr JOIN tema_deliberacao t ON t.id = tr.tema_id AND t.igreja_id = tr.igreja_id
-          WHERE tr.resolucao_id = r.id
-        ) campos
+        ) AS campos(campo, valor, prioridade)
         WHERE to_tsvector(${idioma}, valor) @@ termo.consulta
         ORDER BY prioridade DESC, campo, valor LIMIT 1
       ) achado` : Prisma.empty;
@@ -163,7 +157,6 @@ export class ConsultaDeliberacoesService {
             ) item WHERE item->>'id' = r.item_pauta_id LIMIT 1) pauta ON true` : Prisma.empty}
           ${pesquisa}
           WHERE true ${filtrarPessoa(f)}
-          ${f.tema ? Prisma.sql`AND EXISTS (SELECT 1 FROM tema_resolucao tr WHERE tr.resolucao_id = r.id AND tr.tema_id = ${f.tema})` : Prisma.empty}
           ${f.resultado ? Prisma.sql`AND r.resultado = ${f.resultado}::resolucao_resultado` : Prisma.empty}
         )`;
       // Conta e página partilham a mesma seleção. Calcula os trechos somente para a página pedida.
@@ -179,9 +172,7 @@ export class ConsultaDeliberacoesService {
         SELECT (SELECT count(*)::int FROM encontrados) AS total, (SELECT count(*)::int FROM atas) AS atas,
           (SELECT coalesce(sum(total - com_deliberacoes), 0)::int FROM cobertura) AS atas_sem_resolucao,
           coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.orgao, c.contexto_id) FROM cobertura c), '[]') AS cobertura,
-          coalesce((SELECT jsonb_agg((to_jsonb(p) - 'valor' - 'prioridade') || jsonb_build_object('temas',
-            ARRAY(SELECT t.nome FROM tema_resolucao tr JOIN tema_deliberacao t ON t.id = tr.tema_id
-              WHERE tr.resolucao_id = p.id ORDER BY t.nome_normalizado), 'trecho',
+          coalesce((SELECT jsonb_agg((to_jsonb(p) - 'valor' - 'prioridade') || jsonb_build_object('trecho',
             ${f.q ? Prisma.sql`ts_headline(${idioma}, p.valor, plainto_tsquery(${idioma}, ${f.q}),
               'StartSel="", StopSel="", MaxWords=40, MinWords=15, MaxFragments=2')` : Prisma.sql`left(p.valor, 320)`})
             ORDER BY p.prioridade DESC, p.data DESC, p.documento_id, p.ordem) FROM pagina p), '[]') AS itens`;
