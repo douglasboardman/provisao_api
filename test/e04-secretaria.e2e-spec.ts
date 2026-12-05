@@ -620,7 +620,7 @@ integration('E04: secretaria HTTP, transações e integridade PostgreSQL', () =>
         carater: 'Regular', convocacao: 'Primeira' };
       const criada = await post('reunioes').send({ contexto_id: c, dados, idempotencia: randomUUID() }).expect(201);
       const registro = await p.reuniao.findUniqueOrThrow({ where: { id: criada.body.id } });
-      expect(registro.modalidade).toBe(tipo === 'CONSELHO' ? 'ESPECIAL' : 'ORDINARIA');
+      expect(registro.modalidade).toBe(tipo === 'CONSELHO' ? 'EXCEPCIONAL' : 'ORDINARIA');
     }
     await post('modelos').send({ publicar: true, contexto_id: contextos[0], nome: 'Cargo cruzado', tipo: 'ATA', finalidade: 'ATA_REUNIAO', configuracao: { ...config, contexto: 'ORGAO', tipos_orgao: ['CONSELHO'], constituicoes: ['OFICIAL'], cargos_obrigatorios: [cargos[1]] }, idempotencia: randomUUID() }).expect(400);
   });

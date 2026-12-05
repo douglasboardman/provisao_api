@@ -90,7 +90,7 @@ const modelo = { tipo: z.enum(['ATA', 'OUTRO']), finalidade: codigo, configuraca
 export const modeloSchema = z.object({ ...chave, contexto_id: z.uuid(), nome, publicar: z.boolean().optional(), ...modelo }).strict();
 export const modeloVersaoSchema = z.object({ ...chave, ...revisao, nome: nome.optional(), ...modelo }).strict();
 const participante = z.object({ pessoa_id: z.uuid(), presente: z.boolean(), papeis: z.array(codigo).min(1).max(20), pode_propor: z.boolean().optional() }).strict();
-export const modalidadeReuniaoSchema = z.enum(['ORDINARIA', 'EXTRAORDINARIA', 'REGULAR', 'ESPECIAL', 'AGO', 'AGE']);
+export const modalidadeReuniaoSchema = z.enum(['ORDINARIA', 'EXTRAORDINARIA', 'REGULAR', 'EXCEPCIONAL', 'AGO', 'AGE']);
 const dadosReuniao = z.strictObject({
   modelo_reuniao_id: z.uuid().optional(), modelo_reuniao: retratoModeloReuniao.optional(),
   formato: z.enum(['Presencial','Virtual','Híbrida']).optional(), carater: z.enum(['Regular','Urgente']).optional(),

@@ -721,7 +721,7 @@ export class SecretariaCadastrosService {
   validarModalidadeReuniao(contexto: { tipo: string; orgao: { tipo: string } | null }, modalidade: dto.ReuniaoInput['modalidade']) {
     const assembleia = modalidade === 'AGO' || modalidade === 'AGE';
     if ((contexto.tipo === 'ASSEMBLEIA_GERAL') !== assembleia ||
-        (modalidade === 'ESPECIAL' && contexto.orgao?.tipo !== 'CONSELHO') ||
+        (modalidade === 'EXCEPCIONAL' && contexto.orgao?.tipo !== 'CONSELHO') ||
         (modalidade === 'REGULAR' && !['CONSELHO', 'JUNTA'].includes(contexto.orgao?.tipo ?? ''))) {
       throw new BadRequestException('Modalidade da reunião incompatível com o contexto.');
     }
@@ -1005,7 +1005,7 @@ export class SecretariaCadastrosService {
       const conselho = c.orgao?.tipo === 'CONSELHO';
       validarClassificacaoModelo(conselho, finalidade, configuracao);
       if (conselho) {
-        v.modalidade = configuracao.tipo === 'Especial' ? 'ESPECIAL' : 'REGULAR';
+        v.modalidade = configuracao.tipo === 'Excepcional' ? 'EXCEPCIONAL' : 'REGULAR';
       } else {
         if (configuracao.tipo === 'A confirmar') throw new BadRequestException('Configure o tipo deste modelo.');
         const ordinaria = configuracao.tipo === 'Ordinária';

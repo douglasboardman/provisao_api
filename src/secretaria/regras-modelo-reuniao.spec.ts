@@ -55,15 +55,18 @@ const ata = conteudoSchema.parse({
 });
 
 describe('Modelos e realização da reunião', () => {
-  it('reserva o tipo especial à natureza judicial do Conselho e aceita finalidades locais', () => {
-    const especial = { ...config, tipo: 'Especial', natureza: 'Judicial' } as const;
+  it('reserva o tipo excepcional à natureza disciplinar do Conselho e aceita finalidades locais', () => {
+    const excepcional = { ...config, tipo: 'Excepcional', natureza: 'Disciplinar' } as const;
     const regular = { ...config, tipo: 'Regular ou Periódica' } as const;
-    validarClassificacaoModelo(true, 'Tribunal eclesiástico', especial);
+    validarClassificacaoModelo(true, 'Tribunal eclesiástico', excepcional);
+    validarClassificacaoModelo(true, 'Tratativas de ordem disciplinar', excepcional);
+    validarClassificacaoModelo(true, 'Tratativas administrativas, eclesiásticas e disciplinares', { ...regular, natureza: 'Mista' });
+    expect(() => validarClassificacaoModelo(true, 'Tratativas de ordem disciplinar', regular)).toThrow();
     validarClassificacaoModelo(true, 'Eleição de cargos internos', regular);
     validarClassificacaoModelo(true, 'Pauta local', { ...regular, natureza: 'Eclesiástica/Administrativa' });
     expect(() => validarClassificacaoModelo(true, 'Tribunal eclesiástico', regular)).toThrow();
-    expect(() => validarClassificacaoModelo(true, 'Pauta local', { ...regular, natureza: 'Judicial' })).toThrow();
-    expect(() => validarClassificacaoModelo(false, 'Pauta da Junta', especial)).toThrow();
+    expect(() => validarClassificacaoModelo(true, 'Pauta local', { ...regular, natureza: 'Disciplinar' })).toThrow();
+    expect(() => validarClassificacaoModelo(false, 'Pauta da Junta', excepcional)).toThrow();
     expect(() => validarClassificacaoModelo(true, 'Pauta local', config)).toThrow();
   });
   it('preserva os quatro participantes identificados e replica a contagem das assinaturas', () => {

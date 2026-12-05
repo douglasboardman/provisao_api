@@ -16,8 +16,8 @@ export const regraQuorum = z.enum([
 ]);
 export const configuracaoReuniao = z
   .strictObject({
-    tipo: z.enum(['Ordinária', 'Extraordinária', 'A confirmar', 'Regular ou Periódica', 'Especial']),
-    natureza: z.enum(['Eclesiástica', 'Administrativa', 'Eclesiástica/Administrativa', 'Eleitoral', 'Judicial', 'Mista']),
+    tipo: z.enum(['Ordinária', 'Extraordinária', 'A confirmar', 'Regular ou Periódica', 'Excepcional']),
+    natureza: z.enum(['Eclesiástica', 'Administrativa', 'Eclesiástica/Administrativa', 'Eleitoral', 'Disciplinar', 'Mista']),
     obrigatoria: z.boolean(),
     periodicidade: z.enum(['Conforme a necessidade', 'Semanal', 'Mensal', 'Trimestral', 'Semestral', 'Anual']),
     referencia: z.enum([
@@ -44,17 +44,19 @@ const naturezasPadraoConselho = new Map([
   ['Tratativas administrativas e eclesiásticas', 'Eclesiástica/Administrativa'],
   ['Tratativas administrativas, eclesiásticas e eleitorais', 'Mista'],
   ['Eleição de cargos internos', 'Eleitoral'],
-  ['Tribunal eclesiástico', 'Judicial'],
+  ['Tratativas administrativas, eclesiásticas e disciplinares', 'Mista'],
+  ['Tratativas de ordem disciplinar', 'Disciplinar'],
+  ['Tribunal eclesiástico', 'Disciplinar'],
 ]);
 
 export function validarClassificacaoModelo(conselho: boolean, finalidade: string, config: z.infer<typeof configuracaoReuniao>) {
   if (conselho) {
     const padrao = naturezasPadraoConselho.get(finalidade);
-    const tipo = config.natureza === 'Judicial' ? 'Especial' : 'Regular ou Periódica';
+    const tipo = config.natureza === 'Disciplinar' ? 'Excepcional' : 'Regular ou Periódica';
     if (config.tipo !== tipo || ![...naturezasPadraoConselho.values()].includes(config.natureza) ||
         (padrao && padrao !== config.natureza))
       throw new BadRequestException('Confira a finalidade, a natureza e o tipo da reunião do Conselho.');
-  } else if (config.tipo === 'Especial' || config.tipo === 'Regular ou Periódica' || config.natureza === 'Eclesiástica/Administrativa') {
+  } else if (config.tipo === 'Excepcional' || config.tipo === 'Regular ou Periódica' || config.natureza === 'Eclesiástica/Administrativa') {
     throw new BadRequestException('Esta classificação de reunião é própria do Conselho.');
   }
 }
@@ -140,7 +142,7 @@ export function quorumDoModelo(
   return calcularQuorum(
     dados.convocacao === 'Segunda' ? config.segunda : config.primeira,
     contagens,
-    dados.carater === 'Urgente' && config.natureza !== 'Judicial',
+    dados.carater === 'Urgente' && config.natureza !== 'Disciplinar',
   );
 }
 
