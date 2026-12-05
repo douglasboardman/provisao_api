@@ -3,7 +3,7 @@ import { Logger, ServiceUnavailableException } from '@nestjs/common';
 const logger = new Logger('OperacaoDocumental');
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-type Evento = 'escrita_pausada' | 'conferencia_ausente' | 'conferencia_divergente' |
+type Evento = 'consulta_deliberacoes' | 'escrita_pausada' | 'conferencia_ausente' | 'conferencia_divergente' |
   'teor_deliberado_divergente' | 'previa' | 'campo_indisponivel' | 'arquivo_ausente' | 'arquivo_integridade_invalida';
 
 export function registrarEventoDocumental(evento: Evento, dados: {

@@ -1,7 +1,7 @@
 /** Recursos futuros são fechados por padrão. A API continua sendo a autoridade. */
 import { ExecutionContext, NotFoundException } from '@nestjs/common';
 
-export type Feature = 'governanca' | 'orgaos' | 'orgaos_gestao' | 'secretaria' | 'livros' | 'assinaturas';
+export type Feature = 'governanca' | 'orgaos' | 'orgaos_gestao' | 'secretaria' | 'livros' | 'assinaturas' | 'deliberacoes';
 
 const etapas = ['pausado', 'acesso', 'governanca', 'secretaria'] as const;
 type Etapa = typeof etapas[number];
@@ -28,7 +28,7 @@ function permite(igreja: string, etapa: Etapa) {
 export const solicitacaoDisponivel = (igreja: string) => permite(igreja, 'acesso');
 
 export function recursoDaIgreja(feature: Feature, igreja: string) {
-  const etapa = ['secretaria', 'livros', 'assinaturas'].includes(feature) ? 'secretaria' : 'governanca';
+  const etapa = ['secretaria', 'livros', 'assinaturas', 'deliberacoes'].includes(feature) ? 'secretaria' : 'governanca';
   return featureEnabled(feature) && permite(igreja, etapa);
 }
 
@@ -55,6 +55,7 @@ export function featureEnabled(feature: Feature, env: NodeJS.ProcessEnv = proces
     orgaos_gestao: 'FEATURE_ORGAOS_GESTAO',
     secretaria: 'FEATURE_SECRETARIA',
     livros: 'FEATURE_SECRETARIA_LIVROS',
+    deliberacoes: 'FEATURE_CONSULTA_DELIBERACOES',
     assinaturas: 'FEATURE_SECRETARIA_ASSINATURAS',
   };
   return env[key[feature]] === 'true';

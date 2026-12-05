@@ -34,6 +34,7 @@ model campo_secretaria {
 }
 
 model igreja {
+  temas_deliberacao tema_deliberacao[]
   liberacoes_servico liberacao_servico[]
   modelos_atribuicoes modelo_atribuicoes[]
   locais_reuniao local_reuniao[]
@@ -343,6 +344,7 @@ model cat_receita {
 }
 
 model usuarios {
+  temas_atribuidos tema_resolucao[]
   modelos_visuais_criados modelo_cabecalho_rodape[] @relation("CriadorModeloVisual")
   versoes_visuais_criadas modelo_cabecalho_rodape_versao[] @relation("AutorVersaoVisual")
   rascunhos_visuais_editados modelo_cabecalho_rodape_rascunho[] @relation("EditorRascunhoVisual")
@@ -1980,6 +1982,7 @@ enum resolucao_resultado {
 }
 
 model resolucao {
+  classificacoes tema_resolucao[]
   id String @id @default(uuid())
   igreja_id String
   contexto_id String
@@ -2727,4 +2730,33 @@ model aplicacao_cabecalho_rodape {
   modelo modelo_documento @relation(fields: [modelo_id, igreja_id, contexto_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "aplicacao_cr_modelo_fkey")
   versao modelo_cabecalho_rodape_versao @relation(fields: [versao_id, igreja_id, contexto_origem_id], references: [id, igreja_id, contexto_id], onDelete: Restrict, onUpdate: Restrict, map: "aplicacao_cr_versao_fkey")
   @@id([modelo_id, aplicacao_id])
+}
+
+// Vocabulário da igreja. A classificação pertence a uma decisão de uma versão específica.
+model tema_deliberacao {
+  id String @id @default(uuid())
+  igreja_id String
+  nome String @db.VarChar(120)
+  nome_normalizado String @db.VarChar(120)
+  sinonimos String[] @default([])
+  revisao Int @default(1)
+  igreja igreja @relation(fields: [igreja_id], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  classificacoes tema_resolucao[]
+  @@unique([id, igreja_id])
+  @@unique([igreja_id, nome_normalizado])
+}
+
+model tema_resolucao {
+  resolucao_id String
+  tema_id String
+  igreja_id String
+  contexto_id String
+  versao_id String
+  atribuido_por_id String
+  atribuido_em DateTime @default(now())
+  resolucao resolucao @relation(fields: [resolucao_id, igreja_id, contexto_id, versao_id], references: [id, igreja_id, contexto_id, versao_id], onDelete: Restrict, onUpdate: Restrict)
+  tema tema_deliberacao @relation(fields: [tema_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
+  responsavel usuarios @relation(fields: [atribuido_por_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: Restrict)
+  @@id([resolucao_id, tema_id])
+  @@index([igreja_id, tema_id, resolucao_id])
 }

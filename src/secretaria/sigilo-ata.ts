@@ -27,9 +27,9 @@ async function integraOrgaoOficial(tx: Tx, igrejaId: string, orgaoId: string, ti
 }
 
 /** Decide a leitura do teor e a classificação de atas restritas pelo exercício institucional atual. */
-export async function permissoesAtas(tx: Tx, igrejaId: string, pessoaId: string | null | undefined): Promise<Map<string, PermissaoAta>> {
+export async function acessoInstitucionalAtas(tx: Tx, igrejaId: string, pessoaId: string | null | undefined) {
   const permissoes = new Map<string, PermissaoAta>();
-  if (!pessoaId) return permissoes;
+  if (!pessoaId) return { conselheiro: false, permissoes };
 
   const dia = await hojeDaIgreja(tx, igrejaId);
   const data = dataCivilOrgao(dia);
@@ -42,7 +42,7 @@ export async function permissoesAtas(tx: Tx, igrejaId: string, pessoaId: string 
       for (const { contexto_secretaria } of orgaos) {
         if (contexto_secretaria) permissoes.set(contexto_secretaria.id, { ler: true, classificar: true });
       }
-      return permissoes;
+      return { conselheiro: true, permissoes };
     }
   }
 
@@ -63,11 +63,11 @@ export async function permissoesAtas(tx: Tx, igrejaId: string, pessoaId: string 
   const diretorias = orgaos.filter(o => o.ativo && o.contexto_secretaria &&
     (o.tipo === 'SOCIEDADE_INTERNA' || o.tipo === 'UNIDADE_MINISTERIAL') &&
     ocupacoes.some(ocupacao => ocupacao.orgao_id === o.id));
-  if (!diretorias.length) return permissoes;
+  if (!diretorias.length) return { conselheiro: false, permissoes };
   const eventos = await tx.eventos_membresia.findMany({ where: { igreja_id: igrejaId, pessoa_id: pessoaId, data_evento: { lte: data } },
     select: { data_evento: true, ordem_dia: true, rol: true } });
   const rol = eventoVigente(eventos, data);
-  if (rol.situacao !== 'DEFINIDO' || !['COMUNGANTES', 'NAO_COMUNGANTES'].includes(rol.evento.rol)) return permissoes;
+  if (rol.situacao !== 'DEFINIDO' || !['COMUNGANTES', 'NAO_COMUNGANTES'].includes(rol.evento.rol)) return { conselheiro: false, permissoes };
 
   for (const orgao of diretorias) {
     let cargos = ocupacoes.filter(o => o.orgao_id === orgao.id);
@@ -82,7 +82,11 @@ export async function permissoesAtas(tx: Tx, igrejaId: string, pessoaId: string 
     } else if (rol.evento.rol !== 'COMUNGANTES') continue;
     permissoes.set(orgao.contexto_secretaria!.id, { ler: true, classificar: cargos.some(o => podeClassificar(o.cargo, orgao.tipo === 'UNIDADE_MINISTERIAL')) });
   }
-  return permissoes;
+  return { conselheiro: false, permissoes };
+}
+
+export async function permissoesAtas(tx: Tx, igrejaId: string, pessoaId: string | null | undefined) {
+  return (await acessoInstitucionalAtas(tx, igrejaId, pessoaId)).permissoes;
 }
 
 export async function permissoesAtasDaConta(tx: Tx, igrejaId: string, usuarioId: string): Promise<Map<string, PermissaoAta>> {

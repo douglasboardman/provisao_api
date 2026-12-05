@@ -1,5 +1,5 @@
 import { consultarDashboard } from './dashboard';
-import { permissoesAtas } from '../secretaria/sigilo-ata';
+import { acessoInstitucionalAtas } from '../secretaria/sigilo-ata';
 import { codigosServico, gruposServico, rotulosServico, Servico } from './catalogo-servicos';
 import { RotasServicosService } from './rotas-servicos.service';
 import { orgaosDeAtuacao, orgaosOficiaisDaConta, presidenciaSociedades } from '../orgaos/acesso-sociedades';
@@ -222,8 +222,9 @@ export class ContasAutorizacaoService {
       permissoes['locais-reuniao'] = [];
       if (recursoDaIgreja('secretaria', u.igreja_id)) {
         const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: u.igreja_id }, include: { orgao: true } });
-        if ((await Promise.all(contextos.map(c => this.secretaria.contextoVisivel(tx, c, u)))).some(Boolean) ||
-          u.pessoa_id && (await permissoesAtas(tx, u.igreja_id, u.pessoa_id)).size) permissoes.secretaria = ['view'];
+        const acessoAtas = await acessoInstitucionalAtas(tx, u.igreja_id, u.pessoa_id);
+        permissoes['consulta-deliberacoes'] = acessoAtas.conselheiro && recursoDaIgreja('deliberacoes', u.igreja_id) ? ['view'] : [];
+        if (acessoAtas.conselheiro || acessoAtas.permissoes.size || (await Promise.all(contextos.map(c => this.secretaria.contextoVisivel(tx, c, u)))).some(Boolean)) permissoes.secretaria = ['view'];
         const gereCadastros = await this.secretaria.podeGerirCadastros(tx, u);
         if (gereCadastros) permissoes['campos-secretaria'] = ['view', 'create', 'edit'];
         if (gereCadastros || presidente) permissoes['locais-reuniao'] = ['view', 'create', 'edit', 'delete'];

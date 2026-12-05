@@ -207,5 +207,5 @@ export async function montarLeitura(
   }
   medidor.remove()
   mostrar(1)
-  return { folha, total: paginas.length, mostrar }
+  return { folha, paginas, total: paginas.length, mostrar }
 }

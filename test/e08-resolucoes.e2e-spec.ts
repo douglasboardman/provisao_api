@@ -35,12 +35,13 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
   let modelo: string, vedado: string, reuniao: string;
   const data = '2026-01-20';
   const ambiente = {
+    FEATURE_CONSULTA_DELIBERACOES: process.env.FEATURE_CONSULTA_DELIBERACOES,
     FEATURE_SECRETARIA: process.env.FEATURE_SECRETARIA,
     FEATURE_SECRETARIA_ASSINATURAS: process.env.FEATURE_SECRETARIA_ASSINATURAS,
     PRIVATE_STORAGE_ROOT: process.env.PRIVATE_STORAGE_ROOT,
   };
 
-  const http = (metodo: 'post' | 'patch' | 'get', path: string, ator = 'gestor') =>
+  const http = (metodo: 'post' | 'patch' | 'put' | 'get', path: string, ator = 'gestor') =>
     request(app.getHttpServer())
       [metodo](`/secretaria/${path}`)
       .set('Cookie', cookies.get(ator)!)
@@ -168,6 +169,7 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     }
     storage = await mkdtemp(join(tmpdir(), 'provisao-e08-'));
     Object.assign(process.env, {
+      FEATURE_CONSULTA_DELIBERACOES: 'true',
       FEATURE_SECRETARIA: 'true',
       FEATURE_SECRETARIA_ASSINATURAS: 'true',
       PRIVATE_STORAGE_ROOT: storage,
@@ -194,6 +196,7 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     for (const [chave, perfil, igreja_id, pessoa_id] of [
       ['gestor', 'ADMINISTRADOR', igreja, lider],
       ['conselheiro', 'ADMINISTRADOR', igreja, conselheiro],
+      ['membro', 'COMUM', igreja, conselheiro],
       ['auditor', 'AUDITOR', igreja, null],
       ['outra', 'AUDITOR', outraIgreja, null],
     ] as const) {
@@ -634,5 +637,119 @@ integration('E08: resoluções, integridade e consulta de atuação', () => {
     expect(texto.indexOf('Primeira escolha')).toBeLessThan(texto.indexOf('\f'));
     expect(texto.indexOf('Encerramento da pauta')).toBeGreaterThan(texto.indexOf('\f'));
   }, 120_000);
+
+  it('classifica sem alterar a versão e encontra sinônimos e transcrições por fontes distintas', async () => {
+    const base = 'consultas/deliberacoes';
+    const pesquisar = (q: string) => http('get', base + '?contexto=todos&' + q, 'membro').expect(200);
+    const dados = { nome: 'Conservação predial', sinonimos: ['Zeladoria'], revisao: 0, idempotencia: randomUUID() };
+    await http('post', base + '/temas', 'membro').send(dados).expect(403);
+    const tema = (await http('post', base + '/temas').send(dados).expect(201)).body.id;
+    expect((await http('post', base + '/temas').send(dados).expect(201)).body.id).toBe(tema);
+    await http('post', base + '/temas').send({ ...dados, nome: 'conservacao predial', idempotencia: randomUUID() }).expect(409);
+    await http('patch', base + '/temas/' + tema).send({ ...dados, sinonimos: ['Zeladoria', 'Benfeitorias'], revisao: 1, idempotencia: randomUUID() }).expect(200);
+    await http('patch', base + '/temas/' + tema).send({ ...dados, revisao: 1, idempotencia: randomUUID() }).expect(409);
+    const id = (await criar(versao([{ ...resolucao(), assunto: 'Pintura das salas' }])).expect(201)).body.id;
+    const d = await aprovar(id);
+    const v = d.versoes[0];
+    const r = v.resolucoes[0].id;
+    const origem = 'documentos/' + id + '/versoes/' + v.id;
+    const classificar = origem + '/resolucoes/' + r + '/temas/' + tema;
+    const atribuir = { vinculado: true, idempotencia: randomUUID() };
+    await http('put', classificar, 'membro').send(atribuir).expect(403);
+    await http('put', classificar).send(atribuir).expect(200);
+    await http('put', classificar).send(atribuir).expect(200);
+    const historico = (await http('get', origem + '/temas','membro').expect(200)).body;
+    expect(historico).toMatchObject({ editar: false, vinculos: [{ resolucao_id: r, tema: { id: tema }, responsavel: { nome_usuario: 'gestor' } }] });
+    expect((await pesquisar('q=zeladoria')).body).toMatchObject({ total: 1, itens: [{ id: r, campo: 'Tema', temas: ['Conservação predial'] }] });
+    expect((await pesquisar('tema=' + tema + '&q=pintura')).body.total).toBe(1);
+    expect((await pesquisar('tema=' + randomUUID())).body.total).toBe(0);
+    const antes = (await http('get', 'documentos/' + id).expect(200)).body;
+    expect(antes.versoes[0].fonte_congelada).toEqual(v.fonte_congelada);
+    expect(antes.revisao).toBe(d.revisao);
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText('Assembleia e conservacao das claraboias');
+    const arquivo = await request(app.getHttpServer()).post('/arquivos-privados').set('Cookie', cookies.get('gestor')!)
+      .set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1')
+      .attach('file', Buffer.from(await pdf.save()), 'transcricao.pdf').expect(201);
+    const homonima = await prisma.pessoas.create({ data: { igreja_id: igreja, nome_completo: 'Maria Histórica',
+      sexo: 'FEMININO', data_nascimento: new Date('1950-01-01') } });
+    const ata = (await http('post', 'atas-legadas').send({ contexto_id: contexto, numero_original: '7/1978',
+      idempotencia: randomUUID(), assunto: 'Conservação das instalações', data_documento: '1978-02-01', restrito: false,
+      reuniao: { data: '1978-02-01', local: null, modalidade: null, inicio: null, fim: null, pauta: null },
+      teor: 'Abertura.\n\nFoi examinada a conservação das claraboias.', pdf: { arquivo_id: arquivo.body.id, nome: 'transcricao.pdf' },
+      arrolados: [observador, homonima.id].map(pessoa_id => ({ pessoa_id, papeis: ['PARTICIPANTE'] })), resolucoes: [],
+      conferida: true, autoridade: 'Secretaria', evidencia: 'Conferido no livro' }).expect(201)).body.id;
+    const trecho = (await pesquisar('q=claraboias')).body;
+    expect(trecho).toMatchObject({ total: 0, transcricoes: { total: 1, itens: [{ documento_id: ata, linha: 3, trecho: expect.stringContaining('claraboias') }] } });
+    expect((await pesquisar('q=claraboias&pessoa=' + observador)).body.transcricoes.total).toBe(1);
+    const candidatas = (await http('get', base + '/pessoas?contexto=todos&q=maria%20historica', 'membro').expect(200)).body;
+    expect(candidatas).toHaveLength(2);
+    expect(candidatas).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: homonima.id, nome: 'Maria Histórica', numero: '7/1978', data: '1978-02-01', papeis: ['PARTICIPANTE'] }),
+      expect.objectContaining({ id: lider, nome: 'Maria Histórica', data, papeis: expect.arrayContaining(['PRESIDENTE']) }),
+    ]));
+    expect((await pesquisar('q=claraboias&pessoa=' + lider)).body.transcricoes.total).toBe(0);
+    expect((await pesquisar('q=claraboias&pessoa=' + homonima.id)).body.transcricoes.total).toBe(1);
+    expect((await pesquisar('q=claraboias&pessoa=' + observador + '&vinculo=proponente')).body.transcricoes.total).toBe(0);
+    expect((await pesquisar('q=claraboias&resultado=APROVADA')).body.transcricoes.total).toBe(0);
+    expect((await pesquisar('q=claraboias&pagina_textos=1')).body.transcricoes).toMatchObject({ itens: [], total: 1 });
+    await http('put', classificar).send({ vinculado: false, idempotencia: randomUUID() }).expect(200);
+    expect((await pesquisar('q=zeladoria')).body.total).toBe(0);
+  });
+
+  it('consulta deliberações por texto e vínculo com conta comum do Conselho', async () => {
+    const base = 'consultas/deliberacoes';
+    const pesquisar = (q: string) => http('get', base + '?contexto=todos&' + q, 'membro').expect(200);
+    const r = { ...resolucao(), assunto: 'Cobertura do salão', texto_deliberado: 'A manutenção do telhado foi autorizada.',
+      proponentes_pessoas_ids: [lider] };
+    const id = (await criar(versao([r, { ...resolucao(2), assunto: 'Relatório anual' }])).expect(201)).body.id;
+    expect((await pesquisar('q=manutencao')).body.total).toBe(0);
+    const navegacao = () => request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', cookies.get('membro')!).expect(200);
+    expect((await navegacao()).body.permissoes['consulta-deliberacoes']).toEqual(['view']);
+    await aprovar(id);
+    const q = await pesquisar('q=manutencao');
+    expect(q.body.cobertura).toHaveLength(1);
+    const [cobertura] = q.body.cobertura;
+    expect(cobertura.contexto_id).toBe(contexto);
+    expect(cobertura.total).toBe(q.body.atas);
+    expect(cobertura.com_deliberacoes + cobertura.apenas_transcricao + cobertura.a_conferir).toBe(cobertura.total);
+    expect((await pesquisar('de=1978-02-01&ate=1978-02-01')).body.cobertura).toMatchObject([
+      { total: 1, com_deliberacoes: 0, apenas_transcricao: 1, a_conferir: 0 },
+    ]);
+    process.env.FEATURE_CONSULTA_DELIBERACOES = 'false';
+    try {
+      expect((await navegacao()).body.permissoes['consulta-deliberacoes']).toEqual([]);
+      for (const rota of [base, base + '/pessoas?q=maria', base + '/temas'])
+        await http('get', rota, 'membro').expect(404);
+      await http('get', 'documentos/' + id, 'membro').expect(200);
+    } finally {
+      process.env.FEATURE_CONSULTA_DELIBERACOES = 'true';
+    }
+    expect(q.body).toMatchObject({ total: 1, itens: [{ documento_id: id, ordem: 1, campo: 'Texto deliberado',
+      trecho: expect.stringContaining('manutenção') }] });
+    expect((await http('get', base + '?q=manutencao', 'membro').expect(200)).body.total).toBe(0);
+    expect((await pesquisar('pessoa=' + observador + '&vinculo=proponente')).body.total).toBe(0);
+    expect((await pesquisar('pessoa=' + observador + '&vinculo=arrolado&q=manutencao')).body.total).toBe(1);
+    expect((await pesquisar('pessoa=' + lider + '&vinculo=proponente&q=manutencao')).body.total).toBe(1);
+    expect((await http('get', base + '/pessoas?contexto=todos&q=historica', 'membro').expect(200)).body)
+      .toContainEqual(expect.objectContaining({ id: lider, nome: 'Maria Histórica' }));
+    await http('get', 'documentos/' + id, 'membro').expect(200);
+    await http('get', base + '?contexto=todos', 'gestor').expect(403);
+    await http('get', base + '/pessoas?q=historica', 'outra').expect(403);
+    await http('get', base + '?de=2026-12-01&ate=2025-01-01', 'membro').expect(400);
+    expect((await pesquisar('q=manutencao&pagina=1')).body).toMatchObject({ total: 1, itens: [] });
+    expect((await pesquisar('q=manutencao&de=2027-01-01')).body).toMatchObject({ total: 0, atas: 0 });
+    const outraOrigem = await prisma.contexto_secretaria.create({ data: {
+      igreja_id: outraIgreja, tipo: 'ASSEMBLEIA_GERAL', nome: 'Assembleia externa', sigla: 'AGE',
+    } });
+    expect((await http('get', base + '?contexto=' + outraOrigem.id, 'membro').expect(200)).body)
+      .toMatchObject({ itens: [], total: 0, atas: 0 });
+    await prisma.vinculo_pastoral.updateMany({ where: { igreja_id: igreja, oficial: { pessoa_id: conselheiro } },
+      data: { data_fim: new Date('2021-01-01'), motivo_fim: 'Encerramento', autoridade_fim: 'Presbitério', evidencia_fim: 'Ata de encerramento' } });
+    expect((await navegacao()).body.permissoes['consulta-deliberacoes']).toEqual([]);
+    await http('get', base + '?contexto=todos', 'membro').expect(403);
+    await http('get', base + '/pessoas?contexto=todos&q=historica', 'membro').expect(403);
+  });
+
 
 });

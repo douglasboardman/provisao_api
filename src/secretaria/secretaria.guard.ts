@@ -10,6 +10,13 @@ export class SecretariaGuard implements CanActivate {
   }
 }
 
+@Injectable()
+export class ConsultaDeliberacoesGuard implements CanActivate {
+  canActivate(context: ExecutionContext) {
+    return exigirRecursoIgreja(context, 'deliberacoes');
+  }
+}
+
 /** Essas rotas consultam a autorização do contexto e do documento no serviço. */
 export const OperacaoContextual = () => applyDecorators(ContaComum(),
   Roles(Perfil.ADMINISTRADOR, Perfil.AUDITOR, Perfil.COMUM));
