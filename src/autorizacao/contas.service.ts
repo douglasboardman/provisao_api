@@ -230,7 +230,12 @@ export class ContasAutorizacaoService {
         if (gereCadastros || presidente) permissoes['locais-reuniao'] = ['view', 'create', 'edit', 'delete'];
       } else { permissoes['autorizacoes-financeiras'] = []; }
       if (u.perfil === 'ADMINISTRADOR') permissoes.usuarios.push('create', 'edit', 'delete');
-      return { permissoes, dashboard: modelo, perfis_atuacao: perfis.map(p => p.nome) };
+      const igreja = await tx.igreja.findUniqueOrThrow({
+        where: { id: u.igreja_id },
+        select: { exibir_data_referencia: true },
+      });
+      return { permissoes, dashboard: modelo, perfis_atuacao: perfis.map(p => p.nome),
+        exibir_data_referencia: igreja.exibir_data_referencia };
     }, { isolationLevel: 'RepeatableRead' });
   }
 

@@ -55,6 +55,20 @@ integration('Contas atuais, atribuições e cargos institucionais', () => {
   });
   afterAll(async () => { await app?.close(); });
 
+  it('mantém o controle de data opcional e isolado por igreja', async () => {
+    const visitante = await conta('ADMINISTRADOR', outra);
+    const preferencia = async (id: string) =>
+      (await http(id, 'get', '/autorizacao/navegacao').expect(200)).body.exibir_data_referencia;
+    expect(await preferencia(comum)).toBe(false);
+    await http(comum, 'patch', '/igrejas/me').send({ exibir_data_referencia: true }).expect(403);
+    await http(admin, 'patch', '/igrejas/me').send({ exibir_data_referencia: 'true' }).expect(400);
+    await http(admin, 'patch', '/igrejas/me').send({ exibir_data_referencia: true }).expect(200);
+    expect(await preferencia(comum)).toBe(true);
+    expect(await preferencia(visitante)).toBe(false);
+    await http(admin, 'patch', '/igrejas/me').send({ exibir_data_referencia: false }).expect(200);
+    expect(await preferencia(comum)).toBe(false);
+  });
+
   it('só admite os três tipos de conta atuais, inclusive no banco', async () => {
     expect(Object.values(usuarios_perfil).sort()).toEqual(['ADMINISTRADOR', 'AUDITOR', 'COMUM']);
     const tipos = await db.$queryRaw<{tipo:string}[]>`SELECT unnest(enum_range(NULL::usuarios_perfil))::text AS tipo`;

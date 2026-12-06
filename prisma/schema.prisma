@@ -54,6 +54,7 @@ model igreja {
   estado             estados_brasil?
   ativa              Boolean             @default(true)
   mfa_obrigatorio    Boolean             @default(false)
+  exibir_data_referencia Boolean         @default(false)
   created_at         DateTime            @default(now())
   updated_at         DateTime            @updatedAt
 
