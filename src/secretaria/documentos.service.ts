@@ -614,18 +614,23 @@ export class DocumentosService {
   }
 
   async conferencia(a: AtorSecretaria, id: string, dados: unknown) {
-    const pedido = dto.validar(z.strictObject({ ...dto.revisao, acao: z.enum(['aprovar', 'deliberar', 'aprovar-leitura', 'coletar-ata']) }), dados);
+    const pedido = dto.validar(z.strictObject({ ...dto.revisao, acao: z.enum(['aprovar', 'deliberar', 'aprovar-leitura', 'coletar-ata', 'expedir-convocacao']) }), dados);
     const { fonte, conferencia, anexos } = await this.base.prisma.$transaction(async tx => {
       const d = await this.base.documento(tx, a, id);
       const fluxoAta = pedido.acao === 'aprovar-leitura' || pedido.acao === 'coletar-ata';
-      if (fluxoAta) await this.base.autorizarRedacaoAta(tx, a, d);
+      const expedicaoDireta = pedido.acao === 'expedir-convocacao';
+      if (expedicaoDireta) {
+        exigirAssinaturas();
+        await this.base.autorizarExpedicaoConvocacao(tx, a, d);
+      } else if (fluxoAta) await this.base.autorizarRedacaoAta(tx, a, d);
       else await this.base.competente(tx, a, d.contexto_id, pedido.acao === 'aprovar' ? 'pode_aprovar' : 'pode_deliberar');
       this.base.conferirRevisao(d.revisao, pedido.revisao);
       if (d.estado !== 'EM_EDICAO' || (pedido.acao === 'deliberar' && d.tipo !== 'ATA')) throw new ConflictException('A revisão já não está disponível para esta decisão.');
       const atual = d.versoes.find(v => v.numero === d.versao_atual)!;
-      if (pedido.acao === 'aprovar-leitura') {
+      if (pedido.acao === 'aprovar-leitura' || expedicaoDireta) {
         const entrada = this.entradaSalva(atual);
-        if (!d.numero) {
+        if (expedicaoDireta) await this.prepararNumeroConvocacao(tx, a, d, atual);
+        else if (!d.numero) {
           const escolha = entrada.conteudo.numeracao_minuta ?? { modo: 'SEQUENCIAL', numero: null };
           d.numero = await numeroDaMinuta(tx, a.igreja_id, d.contexto_id, d.tipo, escolha);
           if (!d.numero) throw new BadRequestException('Informe o número da ata.');
@@ -682,6 +687,20 @@ export class DocumentosService {
     }
   }
 
+  private async prepararNumeroConvocacao(tx: Tx, a: AtorSecretaria, d: Awaited<ReturnType<SecretariaBaseService['documento']>>,
+    atual: typeof d.versoes[number]) {
+    const dia = atual.data_documento.toISOString().slice(0, 10);
+    if (dia > await hojeDaIgreja(tx, a.igreja_id)) throw new BadRequestException('Documento futuro não pode ser expedido.');
+    if (d.numero === null) {
+      const escolha = this.entradaSalva(atual).conteudo.numeracao_minuta ?? { modo: 'SEQUENCIAL', numero: null };
+      d.numero = await numeroDaMinuta(tx, a.igreja_id, d.contexto_id, d.tipo, escolha);
+      if (!d.numero) throw new BadRequestException('Informe o número da convocação.');
+    }
+    const c = await this.base.contexto(tx, a, d.contexto_id);
+    d.ano ??= atual.data_documento.getUTCFullYear();
+    d.sigla ??= c.orgao.sigla ?? c.sigla;
+  }
+
   medir(a: AtorSecretaria, id: string, dados: unknown) {
     exigirLivros();
     const v = dto.validar(dto.medicaoLivroSchema, dados);
@@ -700,12 +719,17 @@ export class DocumentosService {
       erro.code === 'P2002' && Array.isArray(erro.meta?.target) && erro.meta.target.includes('versao_id'));
   }
 
-  executar(a: AtorSecretaria, id: string, acao: 'encaminhar' | 'aprovar' | 'cancelar' | 'anular' | 'aprovar-leitura' | 'coletar-ata', dados: unknown) {
+  executar(a: AtorSecretaria, id: string, acao: 'encaminhar' | 'aprovar' | 'cancelar' | 'anular' | 'aprovar-leitura' | 'coletar-ata' | 'expedir-convocacao', dados: unknown) {
     const leitura = acao === 'aprovar-leitura';
-    const coleta = acao === 'coletar-ata';
+    const expedicaoDireta = acao === 'expedir-convocacao';
+    const coleta = acao === 'coletar-ata' || expedicaoDireta;
     const operacao = leitura ? 'encaminhar' : coleta ? 'aprovar' : acao;
     const registro = leitura ? dto.validar(dto.comandoSchema.extend({ conferencia: dto.conferenciaDocumentoSchema }), dados) : null;
-    const aprovacao = operacao === 'aprovar' ? dto.validar(dto.aprovacaoSchema, dados) : null;
+    const aprovacao = expedicaoDireta ? {
+      ...dto.validar(dto.aprovacaoSchema.omit({ autoridade: true, evidencia: true }).required({ conferencia: true, modalidade: true }), dados),
+      autoridade: 'Emissor autorizado pelo modelo da convocação',
+      evidencia: 'Conferência da versão pelo emissor',
+    } : operacao === 'aprovar' ? dto.validar(dto.aprovacaoSchema, dados) : null;
     const v = registro ?? aprovacao ?? dto.validar(dto.comandoSchema, dados);
     const modalidade = aprovacao?.modalidade;
     if (coleta && !modalidade) throw new BadRequestException('Selecione a modalidade de assinatura.');
@@ -714,10 +738,16 @@ export class DocumentosService {
     return this.base.comando(a, acao.toUpperCase(), id, v, async tx => {
       const d = await this.base.documento(tx, a, id);
       this.base.conferirRevisao(d.revisao, v.revisao);
-      if (leitura || coleta) await this.base.autorizarRedacaoAta(tx, a, d);
-      else if (operacao === 'encaminhar') await this.base.preparar(tx, a, d.contexto_id);
-      else await this.base.competente(tx, a, d.contexto_id, 'pode_aprovar');
+      const emissor = expedicaoDireta ? await this.base.autorizarExpedicaoConvocacao(tx, a, d) : null;
+      if (!emissor) {
+        if (leitura || coleta) await this.base.autorizarRedacaoAta(tx, a, d);
+        else if (operacao === 'encaminhar') await this.base.preparar(tx, a, d.contexto_id);
+        else await this.base.competente(tx, a, d.contexto_id, 'pode_aprovar');
+      }
       const versaoAtual = d.versoes.find(r => r.numero === d.versao_atual)!;
+      if (!expedicaoDireta && (operacao === 'encaminhar' || operacao === 'aprovar') && versaoAtual.modelo?.finalidade === 'CONVOCACAO' &&
+        (await this.base.contexto(tx, a, d.contexto_id)).orgao.tipo === 'CONSELHO')
+        throw new BadRequestException('Use a expedição direta da convocação do Conselho.');
       if (!leitura && operacao === 'encaminhar' && versaoAtual.modelo) await this.base.autorizarModelo(tx, a, d.contexto_id, versaoAtual.modelo.configuracao, a.perfil === 'COMUM' ? 'editar' : 'criar', true);
       if (versaoAtual.livro_id) exigirLivros();
       if (operacao === 'cancelar' || operacao === 'anular') {
@@ -741,6 +771,7 @@ export class DocumentosService {
       const reservarProvisorio = d.numero_provisorio !== null && d.numero_provisorio !== undefined ||
         d.numero === null && (leitura || !!(versaoAtual.conteudo as dto.VersaoInput['conteudo']).numeracao_minuta);
       const numeroAnterior = identificacaoDocumento(d);
+      if (expedicaoDireta) await this.prepararNumeroConvocacao(tx, a, d, versaoAtual);
       // A reserva e as conferências estão na mesma transação. Uma pendência desfaz a reserva.
       const conteudoSalvo = dto.conteudoSchema.parse(versaoAtual.conteudo);
       const escolha = conteudoSalvo.numeracao_minuta ?? (leitura ? { modo: 'SEQUENCIAL', numero: null } : undefined);
@@ -773,7 +804,7 @@ export class DocumentosService {
         }
         d.ano = ano;
       }
-      const { atual, entrada, c, vinculo, competenciaTermo, fonteConferida, retratos, pautaResolucoes } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar');
+      const { atual, entrada, c, vinculo, competenciaTermo, fonteConferida, retratos, pautaResolucoes } = await this.conferirAprovacao(tx, a, d, operacao === 'encaminhar' || expedicaoDireta);
       // Uma mudança de valor visível, inclusive a primeira numeração, altera a revisão lida.
       const salvos = (atual.conteudo as dto.VersaoInput['conteudo']).valores;
       if (operacao === 'encaminhar' && !d.identificacao_livro) d.sigla ??= c.orgao?.sigla ?? c.sigla;
@@ -786,8 +817,8 @@ export class DocumentosService {
         !!ultimaDecisao && ultimaDecisao.revisao_conteudo === atual.revisao_conteudo && ultimaDecisao.impressao_conferida !== conferencia.sha256 ||
         ocorrencias(entrada.conteudo.composicao).some(uso =>
         !isDeepStrictEqual(itensCampo(uso, salvos), itensCampo(uso, entrada.conteudo.valores)));
-      if (operacao === 'aprovar') this.conferirEncaminhamento(d, atual, conferencia);
-      if (mudouTeor && operacao === 'aprovar') throw new ConflictException(d.tipo === 'ATA'
+      if (operacao === 'aprovar' && !expedicaoDireta) this.conferirEncaminhamento(d, atual, conferencia);
+      if (mudouTeor && operacao === 'aprovar' && !expedicaoDireta) throw new ConflictException(d.tipo === 'ATA'
         ? 'Os campos da ata mudaram. Salve a minuta e delibere sobre a revisão atualizada.'
         : 'Os campos do documento mudaram. Confira a minuta e encaminhe a revisão atualizada.');
       if (operacao === 'encaminhar') {
@@ -806,9 +837,9 @@ export class DocumentosService {
         await tx.documento.update({ where: { id }, data: { ...(reservarProvisorio ? { numero: null, numero_provisorio: d.numero } : { numero: d.numero }), identificacao_livro: d.identificacao_livro, ano: d.ano, sigla: d.identificacao_livro ? null : d.sigla ?? c.orgao?.sigla ?? c.sigla, encaminhado_em: new Date(), revisao: { increment: 1 } } });
       } else {
         if (entrada.data_documento > await hojeDaIgreja(tx, a.igreja_id)) throw new BadRequestException('Documento futuro não pode ser aprovado.');
-        this.conferirProntidao(d, atual);
+        if (!expedicaoDireta) this.conferirProntidao(d, atual);
         this.conferirTeorDeliberado(d, atual, conferencia.sha256);
-        const aprovador = coleta ? await this.base.operador(tx, a) : await this.base.competente(tx, a, d.contexto_id, 'pode_aprovar');
+        const aprovador = emissor ?? (coleta ? await this.base.operador(tx, a) : await this.base.competente(tx, a, d.contexto_id, 'pode_aprovar'));
         const competenciasAprovador = (await this.base.concessoes(tx, a, d.contexto_id)).filter(c => c.pode_aprovar).map(c => c.id);
         const igreja = await tx.igreja.findUniqueOrThrow({ where: { id: a.igreja_id }, select: igrejaSelect });
         // Atualiza retratos sem trocar os arrolados usados pelas resoluções.
@@ -885,7 +916,14 @@ export class DocumentosService {
           } });
         }
         await this.artefatos.enfileirarMatriz(tx, a, d, atual, fonte);
-        await tx.documento.update({ where: { id }, data: { estado: 'APROVADO', revisao: { increment: 1 } } });
+        if (expedicaoDireta && d.numero) {
+          await tx.$executeRaw`INSERT INTO contador_documento (igreja_id, contexto_id, tipo, perfil, ano, ultimo)
+            VALUES (${a.igreja_id}, ${d.contexto_id}, ${d.tipo}::documento_tipo, ${d.perfil}, ${d.ano}, ${d.numero})
+            ON CONFLICT (igreja_id, contexto_id, tipo, perfil, ano) DO UPDATE SET ultimo = GREATEST(contador_documento.ultimo, EXCLUDED.ultimo)`;
+        }
+        await tx.documento.update({ where: { id }, data: { estado: 'APROVADO', revisao: { increment: 1 },
+          ...(expedicaoDireta && { numero: null, numero_provisorio: d.numero, ano: d.ano, sigla: d.sigla, encaminhado_em: new Date() }),
+        } });
       }
       return { id, revisao: d.revisao + 1 };
     });
@@ -1142,6 +1180,7 @@ export class DocumentosService {
       let atuacao: { criar: boolean; preparar: boolean } | undefined = a.perfil === 'COMUM' ? { criar: false, preparar: false } : undefined;
       let sugestoes_arrolados: dto.VersaoInput['conteudo']['arrolados'] | undefined;
       let dataFutura = false;
+      let podeExpedirConvocacao = false;
       if (!somenteAtas && !somenteConsultaDocumental && d.estado === 'EM_EDICAO' && atual?.modelo) {
         dataFutura = atual.data_documento.toISOString().slice(0, 10) > await hojeDaIgreja(tx, a.igreja_id);
         const config = dto.configuracaoSchema.safeParse(atual.modelo.configuracao);
@@ -1151,7 +1190,12 @@ export class DocumentosService {
             const c = await this.base.contexto(tx, a, d.contexto_id);
             const u = await this.base.operador(tx, a);
             const pode = await this.base.podePreparar(tx, a, d.contexto_id, u);
-            atuacao = permissoesModelo(config.data.atuacao, u.perfil === 'COMUM' ? await this.base.papeisContextuais(tx, c, u) : await this.base.atuacao.papeis(tx, c, pode ? u.pessoa_id : null));
+            const papeis = u.perfil === 'COMUM' ? await this.base.papeisContextuais(tx, c, u) : await this.base.atuacao.papeis(tx, c, pode ? u.pessoa_id : null);
+            atuacao = permissoesModelo(config.data.atuacao, papeis);
+            if (pode && c.orgao.ativo && c.orgao.tipo === 'CONSELHO' && d.tipo === 'OUTRO' &&
+              atual.modelo.finalidade === 'CONVOCACAO' && !atual.livro_id) {
+              podeExpedirConvocacao = config.data.atuacao.criar.some(id => papeis.has(id) && config.data.atuacao!.assinar.includes(id));
+            }
             if (u.perfil === 'COMUM' && c.orgao.tipo === 'ASSEMBLEIA_GERAL') {
               const sessao = atual.reuniao_id ? { id: atual.reuniao_id, igreja_id: d.igreja_id, contexto_id: d.contexto_id } : null;
               atuacao = { criar: false, preparar: d.tipo === 'ATA' && atuacao.preparar && !(sessao && await mesaVigente(tx, sessao)) };
@@ -1244,7 +1288,7 @@ export class DocumentosService {
         const { renderizacao: _renderizacao, ...metadados } = fonte;
         return { ...versao, descritores, evidencias, fonte_congelada: { ...metadados, titulo_modelo: tituloPorVersao.get(versao.id) ?? undefined } };
       });
-      return { ...d, versoes, atuacao, sugestoes_arrolados, tramitacao: { pendencias, data_futura: dataFutura, livros: livrosDisponiveis(), assinaturas: assinaturasDisponiveis() } };
+      return { ...d, versoes, atuacao, sugestoes_arrolados, tramitacao: { pendencias, data_futura: dataFutura, livros: livrosDisponiveis(), assinaturas: assinaturasDisponiveis(), pode_expedir_convocacao: podeExpedirConvocacao } };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 }

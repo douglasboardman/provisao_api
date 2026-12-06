@@ -297,6 +297,8 @@ export class SecretariaController {
   @OperacaoContextual()
   @Post('documentos/:id/coletar-ata') coletarAta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'coletar-ata', b); }
   @OperacaoContextual()
+  @Post('documentos/:id/expedir-convocacao') expedirConvocacao(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'expedir-convocacao', b); }
+  @OperacaoContextual()
   @Post('documentos/:id/retomar-ata') retomarAta(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.retomarLeitura(req.user, id, b); }
   @Post('documentos/:id/cancelar') cancelar(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'cancelar', b); }
   @Post('documentos/:id/anular') anular(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string, @Body() b: unknown) { return this.documentos.executar(req.user, id, 'anular', b); }

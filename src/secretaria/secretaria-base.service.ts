@@ -75,12 +75,13 @@ export class SecretariaBaseService {
         }
         if (['APROVAR-LEITURA', 'COLETAR-ATA', 'RETOMAR-ATA'].includes(operacao))
           await this.autorizarRedacaoAta(tx, ator, await this.documento(tx, ator, alvo!));
-        if (operacao.includes('DOCUMENTO') || ['ENCAMINHAR', 'APROVAR', 'CANCELAR', 'ANULAR', 'DELIBERAR_ATA'].includes(operacao)) {
+        if (operacao.includes('DOCUMENTO') || ['ENCAMINHAR', 'APROVAR', 'CANCELAR', 'ANULAR', 'DELIBERAR_ATA', 'EXPEDIR-CONVOCACAO'].includes(operacao)) {
           const resultado = anterior.resultado as Record<string, unknown>;
           const documentoId = ['CRIAR_DOCUMENTO', 'CRIAR_DOCUMENTO_LEGADO'].includes(operacao) ? resultado.id : alvo;
           if (typeof documentoId !== 'string') throw new ConflictException('Resultado anterior indisponível.');
           const documento = await this.documento(tx, ator, documentoId);
-          if (operacao === 'EDITAR_DOCUMENTO_LEGADO') await this.exigirEdicaoAtaLegada(tx, ator, documento.contexto_id);
+          if (operacao === 'EXPEDIR-CONVOCACAO') await this.autorizarExpedicaoConvocacao(tx, ator, documento);
+          else if (operacao === 'EDITAR_DOCUMENTO_LEGADO') await this.exigirEdicaoAtaLegada(tx, ator, documento.contexto_id);
           else if (['CRIAR_DOCUMENTO', 'EDITAR_DOCUMENTO', 'ENCAMINHAR'].includes(operacao)) {
             const modelo = documento.versoes.find(v => v.numero === documento.versao_atual)?.modelo;
             if (!modelo) throw new ConflictException('Modelo anterior indisponível.');
@@ -263,8 +264,27 @@ export class SecretariaBaseService {
     versao: { fonte_congelada: Prisma.JsonValue }, operador: string) {
     const fonte = versao.fonte_congelada;
     if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte) || !fonte.encaminhamento_assinaturas || operador !== ator.sub) return false;
-    try { await this.autorizarRedacaoAta(tx, ator, d); return true; }
+    try {
+      if (d.tipo === 'ATA') await this.autorizarRedacaoAta(tx, ator, d);
+      else await this.autorizarExpedicaoConvocacao(tx, ator, d);
+      return true;
+    }
     catch (erro) { if (erro instanceof ForbiddenException) return false; throw erro; }
+  }
+
+  async autorizarExpedicaoConvocacao(tx: Tx, ator: AtorSecretaria, d: Awaited<ReturnType<SecretariaBaseService['documento']>>) {
+    const v = d.versoes.find(item => item.numero === d.versao_atual);
+    const contexto = await this.contextoAtivo(tx, ator, d.contexto_id);
+    if (d.tipo !== 'OUTRO' || v?.modelo?.finalidade !== 'CONVOCACAO' || v.livro_id || contexto.orgao.tipo !== 'CONSELHO') {
+      throw new ForbiddenException('A expedição direta está disponível para convocações do Conselho.');
+    }
+    const conta = await this.preparar(tx, ator, d.contexto_id);
+    const regra = configuracaoSchema.parse(v.modelo.configuracao).atuacao;
+    const papeis = conta.perfil === 'COMUM' ? await this.papeisContextuais(tx, contexto, conta) : await this.atuacao.papeis(tx, contexto, conta.pessoa_id);
+    if (!regra?.criar.some(id => papeis.has(id) && regra.assinar.includes(id))) {
+      throw new ForbiddenException('A expedição exige um cargo vigente habilitado a emitir e assinar a convocação.');
+    }
+    return conta;
   }
 
   async competente(tx: Tx, ator: AtorSecretaria, contexto: string, acao: 'pode_aprovar' | 'pode_deliberar' | 'pode_consultar_restritos' | 'pode_instalar_mesa') {
