@@ -395,8 +395,15 @@ export class DocumentosService {
     for (const indicador of indisponiveis.values()) registrarEventoDocumental('campo_indisponivel', { contexto: c.id, ...indicador });
     let pendenciaLeitura: string | null = null;
     let destinoPendencia: string | undefined;
-    if (validacao.m.tipo === 'ATA') {
-      try { await this.conferirRequisitos(tx, a, versao, validacao, validacao.numeroPrevia === null); }
+    const convocacaoConselho = validacao.m.tipo === 'OUTRO' && validacao.m.finalidade === 'CONVOCACAO' &&
+      c.orgao.tipo === 'CONSELHO' && !versao.livro_id;
+    if (validacao.m.tipo === 'ATA' || convocacaoConselho) {
+      try {
+        const hoje = convocacaoConselho ? await hojeDaIgreja(tx, a.igreja_id) : null;
+        if (hoje && versao.data_documento > hoje)
+          throw new BadRequestException({ message: 'A data do documento ainda é futura.', destino: 'data-documento' });
+        await this.conferirRequisitos(tx, a, versao, validacao, validacao.numeroPrevia === null);
+      }
       catch (erro) {
         if (!(erro instanceof BadRequestException || erro instanceof ConflictException)) throw erro;
         pendenciaLeitura = erro.message;
