@@ -2570,6 +2570,7 @@ enum modelo_dashboard {
   pastoral
   financeiro
   institucional
+  diaconal
 }
 
 model modelo_atribuicoes {

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { eventoVigente } from '../eventos-membresia/estado-temporal';
 import { avaliarExercicio } from '../oficiais/exercicio';
+import { periodoMandato } from '../oficiais/mandatos-vigentes';
 import { comporOrgao, OficialApurado } from './composicao';
 
 /** Consulta interna em snapshot: não implica autorização para atos. */
@@ -31,7 +32,7 @@ export async function composicaoNaTransacao(tx: Prisma.TransactionClient, igreja
         pessoa: { select: { sexo: true } },
         eventos: { where: { data_efeito: { lte: data } } },
         mandatos: {
-          where: { ...(orgaoId && { AND: [{ OR: [{ orgao_id: orgaoId }, { orgao_id: null }] }] }), data_posse: { lte: data }, OR: [{ termino_efetivo: { gte: data } }, { termino_efetivo: null, termino_previsto: { gte: data } }] },
+          where: periodoMandato(data, orgaoId),
           include: { revisoes_pendentes: { where: { revisado_em: null }, select: { id: true }, take: 1 } },
         },
         vinculos_pastorais: { where: { exercicio_institucional: true, data_inicio: { lte: data }, OR: [{ data_fim: null }, { data_fim: { gte: data } }] } },

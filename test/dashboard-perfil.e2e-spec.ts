@@ -197,6 +197,7 @@ integration('Página inicial por perfil', () => {
     const financeiro = (await inicioDaConta()).body;
     expect(financeiro.fluxo).toHaveLength(6);
     expect(financeiro.fluxo[5]).toMatchObject({ receitas: 250, despesas: 50 });
+    expect(pastoral.fluxo).toEqual(financeiro.fluxo);
     expect(financeiro.recentes).toHaveLength(5);
     expect(financeiro.membresia).toBeNull();
   });
@@ -268,8 +269,64 @@ integration('Página inicial por perfil', () => {
         expect.objectContaining({ sigla: 'AG', integrantes: null }),
         expect.objectContaining({ id: conselho, integrantes: 1 }),
       ]));
+      await http(admin, 'patch', base + '/' + perfilOrgaos.id + '/dashboard').send({ dashboard: 'diaconal' }).expect(200);
+      expect((await inicioDaConta()).body).toMatchObject({ modelo: 'diaconal', fluxo: null, membresia: null, diaconia: [] });
     } finally {
       await http(admin, 'post', '/autorizacao/concessoes-modelo/' + vinculo.id + '/revogar').send({}).expect(201);
     }
+  });
+
+  it('mostra a Junta em exercício, seus cargos vigentes e os documentos expedidos que o diácono pode consultar', async () => {
+    const junta = await db.contexto_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, orgao: { tipo: 'JUNTA' } } });
+    const orgao_id = junta.orgao_id!;
+    const diacono = await db.oficial.findUniqueOrThrow({ where: { id: diaconoSemMandato }, include: { pessoa: true } });
+    const pessoa_id = diacono.pessoa_id;
+    const termino = new Date('2090-12-31');
+    await db.eventos_membresia.create({ data: { igreja_id: igreja, pessoa_id, data_evento: inicio, tipo_evento: 'ADMISSAO',
+      rol: 'COMUNGANTES', motivacao_evento: 'PROFISSAO_DE_FE', referencia_documental: 'Admissão em ata' } });
+    await db.evento_oficial.create({ data: { igreja_id: igreja, oficial_id: diacono.id, data_efeito: inicio, ordem: 1,
+      tipo: 'ORDENACAO', autoridade: 'Conselho', evidencia: 'Ata de ordenação' } });
+    await db.mandato_oficial.create({ data: { igreja_id: igreja, oficial_id: diacono.id, data_eleicao: inicio, data_posse: inicio,
+      termino_previsto: termino, autoridade: 'Assembleia', evidencia: 'Ata de eleição', avaliacao_eleicao: {} } });
+    const cargo = await db.cargo_orgao.findFirstOrThrow({ where: { igreja_id: igreja, orgao_id, codigo: 'PRESIDENTE' } });
+    await db.ocupacao_cargo.create({ data: { igreja_id: igreja, orgao_id, pessoa_id, cargo_id: cargo.id, inicio } });
+    const anterior = await db.cargo_orgao.findFirstOrThrow({ where: { igreja_id: igreja, orgao_id, codigo: 'VICE_PRESIDENTE' } });
+    await db.ocupacao_cargo.create({ data: { igreja_id: igreja, orgao_id, pessoa_id, cargo_id: anterior.id,
+      inicio: new Date('2010-01-01'), termino_previsto: new Date('2019-12-31'), fim: inicio, fim_ordem: 1 } });
+    const usuario = await db.usuarios.create({ data: { igreja_id: igreja, pessoa_id, nome_usuario: 'Diácono de teste',
+      email_login: randomUUID() + '@example.invalid', senha_hash: 'inutilizavel', perfil: 'COMUM', conta_atuacao: true } });
+    cookies.set(usuario.id, 'provisao_session=' + await app.get(SessionService).create(usuario.id, igreja, usuario.auth_version));
+
+    const base = '/autorizacao/modelos-atuacao';
+    const { body: modelo } = await http(admin, 'post', base).send({ nome: 'Diácono', dashboard: 'diaconal',
+      requisitos: [{ tipo: 'oficio', oficio: 'DIACONO' }], acoes: ['MEMBRESIA_CONSULTAR', 'ORGAOS_CONSULTAR', 'BALANCO_CONSULTAR'] }).expect(201);
+    const concessoes = base + '/' + modelo.id + '/concessoes';
+    const { body: { previa } } = await http(admin, 'post', concessoes + '/previa').send({ usuario_id: usuario.id }).expect(201);
+    await http(admin, 'post', concessoes).send({ usuario_id: usuario.id, previa }).expect(201);
+
+    async function ataExpedida(contexto_id: string, assunto: string, restrito = false) {
+      const modelo = await db.modelo_documento.create({ data: { igreja_id: igreja, contexto_id, nome: assunto, versoes: { create: {
+        numero: 1, tipo: 'ATA', finalidade: 'ATA_AGO', configuracao: {},
+      } } }, include: { versoes: true } });
+      return db.documento.create({ data: { igreja_id: igreja, contexto_id, tipo: 'ATA', perfil: 'ATA_AGO', estado: 'EXPEDIDO', restrito,
+        versoes: { create: { numero: 1, modelo_versao_id: modelo.versoes[0].id, assunto, data_documento: hoje,
+          conteudo: { teor: 'Ata', campos: {} } } },
+      } });
+    }
+    const ata = await ataExpedida(junta.id, 'Ata expedida da Diaconia');
+    const conselhoContexto = await db.contexto_secretaria.findFirstOrThrow({ where: { igreja_id: igreja, orgao_id: conselho } });
+    const restrito = await ataExpedida(conselhoContexto.id, 'Ata reservada do Conselho', true);
+
+    const { body: dados } = await http(usuario.id, 'get', '/autorizacao/dashboard').expect(200);
+    expect(dados).toMatchObject({ modelo: 'diaconal', oficiais: null, orgaos: null,
+      membresia: { composicao: { COMUNGANTES: 2, NAO_COMUNGANTES: 1 }, evolucao: [] },
+      diaconia: [{ id: pessoa_id, nome: diacono.pessoa.nome_completo, cargos: [cargo.nome], posse: inicio.toISOString(),
+        termino: termino.toISOString(), revisao_pendente: false }],
+    });
+    expect(dados.membresia.admissoes).toEqual(expect.arrayContaining([expect.objectContaining({ nome: diacono.pessoa.nome_completo })]));
+    expect(dados.fluxo).toHaveLength(6);
+    expect(dados.fluxo[5]).toMatchObject({ receitas: 250, despesas: 50 });
+    expect(dados.documentos.map(d => d.id)).toContain(ata.id);
+    expect(dados.documentos.map(d => d.id)).not.toContain(restrito.id);
   });
 });
