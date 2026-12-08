@@ -130,7 +130,8 @@ model contas {
   updated_at    DateTime      @updatedAt
   
   igreja        igreja        @relation(fields: [igreja_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "contas_igreja_fk")
-  lancamentos   lancamentos[]
+  lancamentos   lancamentos[] @relation("ContaOrigemLancamento")
+  transferencias_recebidas lancamentos[] @relation("ContaDestinoTransferencia")
   acoes         acoes[]
 
   @@index([igreja_id], map: "contas_igreja_id")
@@ -201,18 +202,22 @@ model lancamentos {
   valor                 Decimal                    @db.Decimal(10, 2)
   tipo_transacao        lancamentos_tipo_transacao
   conta_id              String
+  conta_destino_id      String?
   acao_id               String?
   receita_id            Int?
   despesa_id            Int?
   pessoa_id             String?
   observacao            String?                    @db.Text
   comprovante_url       String?                    @db.VarChar(255)
+  comprovante_id        String?
   usuario_id            String
   created_at            DateTime                   @default(now())
   updated_at            DateTime                   @updatedAt
   
   igreja                igreja                     @relation(fields: [igreja_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "lancamentos_igreja_fk")
-  contas                contas                     @relation(fields: [conta_id], references: [id], onUpdate: NoAction, map: "lancamentos_ibfk_1")
+  contas                contas                     @relation("ContaOrigemLancamento", fields: [conta_id], references: [id], onUpdate: NoAction, map: "lancamentos_ibfk_1")
+  conta_destino         contas?                    @relation("ContaDestinoTransferencia", fields: [conta_destino_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: NoAction, map: "lancamentos_conta_destino_fkey")
+  comprovante           comprovante_lancamento?    @relation(fields: [comprovante_id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: NoAction, map: "lancamentos_comprovante_fkey")
   acoes                 acoes?                     @relation(fields: [acao_id], references: [id], onUpdate: NoAction, map: "lancamentos_ibfk_2")
   receitas              receitas?                  @relation(fields: [receita_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "lancamentos_ibfk_3")
   despesas              despesas?                  @relation(fields: [despesa_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "lancamentos_ibfk_4")
@@ -221,11 +226,27 @@ model lancamentos {
 
   @@index([igreja_id], map: "lancamentos_igreja_id")
   @@index([conta_id], map: "lancamentos_conta_id")
+  @@index([conta_destino_id, igreja_id], map: "lancamentos_conta_destino_idx")
+  @@index([comprovante_id, igreja_id], map: "lancamentos_comprovante_idx")
   @@index([despesa_id], map: "lancamentos_despesa_id")
   @@index([receita_id], map: "lancamentos_receita_id")
   @@index([acao_id], map: "lancamentos_acao_id")
   @@index([pessoa_id], map: "lancamentos_pessoa_id")
   @@index([usuario_id], map: "lancamentos_usuario_id")
+}
+
+model comprovante_lancamento {
+  id          String @id
+  igreja_id   String
+  nome        String @db.VarChar(255)
+  sha256      String @db.Char(64)
+  created_at  DateTime @default(now())
+  arquivo     arquivo_privado @relation(fields: [id, igreja_id], references: [id, igreja_id], onDelete: Restrict, onUpdate: NoAction, map: "comprovante_lancamento_arquivo_fkey")
+  lancamentos lancamentos[]
+
+  @@unique([id, igreja_id], map: "comprovante_lancamento_id_igreja_key")
+  @@unique([igreja_id, sha256], map: "comprovante_lancamento_igreja_sha_key")
+  @@index([igreja_id, created_at, id], map: "comprovante_lancamento_acervo_idx")
 }
 
 model logs_atividades {
@@ -488,6 +509,7 @@ model mfa_recuperacao_pendente {
 }
 
 model arquivo_privado {
+  comprovante_lancamento comprovante_lancamento?
   imagens_cabecalho_rodape imagem_cabecalho_rodape_versao[]
   imagens_cabecalho_rodape_rascunho imagem_cabecalho_rodape_rascunho[]
   vias_coleta expedicao_documento[] @relation("ViaColeta")
@@ -1037,6 +1059,7 @@ enum logs_atividades_acao {
 enum lancamentos_tipo_transacao {
   RECEITA
   DESPESA
+  TRANSFERENCIA
 }
 
 enum usuarios_perfil {

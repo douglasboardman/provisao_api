@@ -1,5 +1,7 @@
-import { ServicoDaRota } from '../autorizacao/politica';
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Request, Query } from '@nestjs/common';
+import { ServicoDaRota, type Ator } from '../autorizacao/politica';
+import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Request, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { LancamentosService } from './lancamentos.service';
 import { CreateLancamentoDto } from './dto/create-lancamento.dto';
 import { UpdateLancamentoDto } from './dto/update-lancamento.dto';
@@ -7,24 +9,59 @@ import { AuthGuard } from 'src/auth/auth.guard';
 import { RolesGuard, ALL_ROLES } from 'src/auth/guards/roles/roles.guard';
 import { Roles } from 'src/auth/decorators/roles.decorator';
 import { usuarios_perfil as Perfil } from '@prisma/client';
+import { ComprovantesService, LIMITE_COMPROVANTE } from './comprovantes.service';
 
 @UseGuards(AuthGuard, RolesGuard)
 @Roles(...ALL_ROLES)
 @Controller('lancamentos')
 export class LancamentosController {
-  constructor(private readonly lancamentosService: LancamentosService) {}
+  constructor(private readonly lancamentosService: LancamentosService, private readonly comprovantes: ComprovantesService) {}
 
   @ServicoDaRota('LANCAMENTOS_REGISTRAR')
   @Post()
   @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
-  create(@Request() req, @Body() dto: CreateLancamentoDto) {
+  create(@Request() req: { user: Ator }, @Body() dto: CreateLancamentoDto) {
     return this.lancamentosService.create(req.user.igreja_id, req.user.sub, dto, req.user);
+  }
+
+  @ServicoDaRota('LANCAMENTOS_REGISTRAR')
+  @Post('comprovantes')
+  @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: LIMITE_COMPROVANTE, files: 1, parts: 2 } }))
+  incluirComprovante(@Request() req: { user: Ator }, @UploadedFile() file?: Express.Multer.File) {
+    return this.comprovantes.incluir(req.user, file);
+  }
+
+  @ServicoDaRota('LANCAMENTOS_EDITAR')
+  @Post(':id/comprovantes')
+  @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: LIMITE_COMPROVANTE, files: 1, parts: 2 } }))
+  incluirComprovanteNaEdicao(@Request() req: { user: Ator }, @Param('id') id: string, @UploadedFile() file?: Express.Multer.File) {
+    return this.comprovantes.incluir(req.user, file, id);
+  }
+
+  @ServicoDaRota('LANCAMENTOS_CONSULTAR')
+  @Get('comprovantes')
+  listarComprovantes(@Request() req: { user: Ator }, @Query('busca') busca?: string, @Query('page') page?: string) {
+    const pagina = Math.min(10000, Math.max(1, Number.parseInt(page ?? '1', 10) || 1));
+    return this.comprovantes.listar(req.user.igreja_id, busca ?? '', pagina);
+  }
+
+  @ServicoDaRota('LANCAMENTOS_CONSULTAR')
+  @Get('comprovantes/:id')
+  async baixarComprovante(@Request() req: { user: Ator }, @Param('id') id: string, @Res() res: Response) {
+    const comprovante = await this.comprovantes.baixar(req.user, id);
+    res.attachment(comprovante.nome).set({
+      'Content-Type': 'application/pdf',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    }).send(comprovante.bytes);
   }
 
   @ServicoDaRota('LANCAMENTOS_CONSULTAR')
   @Get()
   findAll(
-    @Request() req,
+    @Request() req: { user: Ator },
     @Query('tipo') tipo?: string,
     @Query('conta_id') conta_id?: string,
     @Query('page') page?: string,
@@ -43,7 +80,7 @@ export class LancamentosController {
   @ServicoDaRota('BALANCO_CONSULTAR')
   @Get('balanco')
   balanco(
-    @Request() req,
+    @Request() req: { user: Ator },
     @Query('mes') mes: string,
     @Query('ano') ano: string,
   ) {
@@ -54,21 +91,21 @@ export class LancamentosController {
 
   @ServicoDaRota('LANCAMENTOS_CONSULTAR')
   @Get(':id')
-  findOne(@Request() req, @Param('id') id: string) {
+  findOne(@Request() req: { user: Ator }, @Param('id') id: string) {
     return this.lancamentosService.findOne(id, req.user.igreja_id);
   }
 
   @ServicoDaRota('LANCAMENTOS_EDITAR')
   @Patch(':id')
   @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
-  update(@Request() req, @Param('id') id: string, @Body() dto: UpdateLancamentoDto) {
+  update(@Request() req: { user: Ator }, @Param('id') id: string, @Body() dto: UpdateLancamentoDto) {
     return this.lancamentosService.update(id, req.user.igreja_id, dto, req.user);
   }
 
   @ServicoDaRota('LANCAMENTOS_EXCLUIR')
   @Delete(':id')
   @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
-  remove(@Request() req, @Param('id') id: string) {
+  remove(@Request() req: { user: Ator }, @Param('id') id: string) {
     return this.lancamentosService.remove(id, req.user.igreja_id, req.user);
   }
 }
