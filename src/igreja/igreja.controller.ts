@@ -58,7 +58,7 @@ export class IgrejaController {
   @Patch('me/logo')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles(Perfil.ADMINISTRADOR, Perfil.COMUM)
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024 } }))
   updateLogo(@Request() req, @UploadedFile() file: Express.Multer.File) {
     return this.igrejaService.updateLogo(req.user.igreja_id, file, req.user);
   }

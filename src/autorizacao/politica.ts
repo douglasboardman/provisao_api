@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { codigosServico, servicosDeConsulta, servicosDeHistorico, type Servico } from './catalogo-servicos';
 import { filtrarAtribuicoesDeModelos } from './validade-modelo';
+import { servicosPrivativosTesouraria, tesoureiroDoConselho } from './competencia-tesouraria';
 
 export type { Servico } from './catalogo-servicos';
 export const servicos = z.enum(codigosServico);
@@ -42,6 +43,8 @@ function registroAdministrativo(conta: Conta, acao: Servico) {
 }
 
 export async function decidirServico(tx: Tx, conta: Conta, acao: Servico, agora = new Date()): Promise<{ permite: boolean; motivo: string; origem?: string }> {
+  if (servicosPrivativosTesouraria.includes(acao) && !await tesoureiroDoConselho(tx, conta, agora))
+    return { permite: false, motivo: 'TESOUREIRO_NECESSARIO' };
   const administrativo = registroAdministrativo(conta, acao);
   if (administrativo) return administrativo;
   if (!conta.ativo || !compativel(conta.perfil, acao)) return { permite: false, motivo: 'CONTA_INCOMPATIVEL' };

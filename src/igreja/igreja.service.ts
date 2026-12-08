@@ -1,6 +1,7 @@
 import { gravarPorServico } from '../autorizacao/escrita-servico';
 import type { Ator, Tx } from '../autorizacao/politica';
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { tipoImagemDocumental } from '../secretaria/imagens-documentais';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { StorageService } from 'src/storage/storage.service';
 import { CreateIgrejaDto } from './dto/create-igreja.dto';
@@ -64,7 +65,12 @@ export class IgrejaService {
   async updateLogo(igreja_id: string, file: Express.Multer.File, ator?: Ator): Promise<igreja> {
     return gravarPorServico(this.prisma, ator, 'IGREJA_EDITAR', async tx => {
       await this.findMe(igreja_id, tx);
-      const url_logo = await this.storageService.uploadFile(file, 'church-logos');
+      if (!file?.buffer) throw new BadRequestException('Selecione uma imagem para o logo.');
+      const { mime } = tipoImagemDocumental(file.buffer);
+      const extensao = mime === 'image/jpeg' ? 'jpg' : mime.slice('image/'.length);
+      const url_logo = await this.storageService.uploadFile({
+        ...file, originalname: `logo.${extensao}`, mimetype: mime,
+      }, 'church-logos');
       return tx.igreja.update({ where: { id: igreja_id }, data: { url_logo } });
     });
   }

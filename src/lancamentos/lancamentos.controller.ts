@@ -1,10 +1,12 @@
 import { ServicoDaRota, type Ator } from '../autorizacao/politica';
 import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Request, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { PeriodoRelatorioDto } from './relatorio-financeiro';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { LancamentosService } from './lancamentos.service';
 import { CreateLancamentoDto } from './dto/create-lancamento.dto';
 import { UpdateLancamentoDto } from './dto/update-lancamento.dto';
+import { ListarLancamentosDto } from './dto/listar-lancamentos.dto';
 import { AuthGuard } from 'src/auth/auth.guard';
 import { RolesGuard, ALL_ROLES } from 'src/auth/guards/roles/roles.guard';
 import { Roles } from 'src/auth/decorators/roles.decorator';
@@ -60,21 +62,26 @@ export class LancamentosController {
 
   @ServicoDaRota('LANCAMENTOS_CONSULTAR')
   @Get()
-  findAll(
-    @Request() req: { user: Ator },
-    @Query('tipo') tipo?: string,
-    @Query('conta_id') conta_id?: string,
-    @Query('page') page?: string,
-    @Query('mes') mes?: string,
-    @Query('ano') ano?: string,
-  ) {
-    return this.lancamentosService.findAll(req.user.igreja_id, {
-      tipo,
-      conta_id,
-      page: page ? (parseInt(page) || 1) : 1,
-      mes: mes ? parseInt(mes) : undefined,
-      ano: ano ? parseInt(ano) : undefined,
-    });
+  findAll(@Request() req: { user: Ator }, @Query() filtros: ListarLancamentosDto) {
+    return this.lancamentosService.findAll(req.user.igreja_id, filtros);
+  }
+
+  @ServicoDaRota('LANCAMENTOS_CONSULTAR')
+  @Get('filtros')
+  opcoesDeFiltro(@Request() req: { user: Ator }) {
+    return this.lancamentosService.opcoesDeFiltro(req.user.igreja_id);
+  }
+
+  @ServicoDaRota('BALANCO_CONSULTAR')
+  @Get('relatorios/anos')
+  anosRelatorios(@Request() req: { user: Ator }) {
+    return this.lancamentosService.anosRelatorios(req.user.igreja_id);
+  }
+
+  @ServicoDaRota('BALANCO_CONSULTAR')
+  @Get('relatorios')
+  relatorio(@Request() req: { user: Ator }, @Query() periodo: PeriodoRelatorioDto) {
+    return this.lancamentosService.relatorio(req.user.igreja_id, periodo);
   }
 
   @ServicoDaRota('BALANCO_CONSULTAR')

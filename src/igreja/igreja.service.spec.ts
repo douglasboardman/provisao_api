@@ -139,18 +139,25 @@ describe('IgrejaService', () => {
 
   describe('updateLogo', () => {
     it('chama StorageService e atualiza url_logo', async () => {
-      const file = { originalname: 'logo.jpg' } as Express.Multer.File;
-      const updated = { ...mockIgreja, url_logo: '/uploads/church-logos/abc.jpg' };
+      const file = { originalname: 'marca', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64') } as Express.Multer.File;
+      const updated = { ...mockIgreja, url_logo: '/uploads/church-logos/abc.png' };
+      storage.uploadFile.mockResolvedValue(updated.url_logo);
       prisma.igreja.update.mockResolvedValue(updated);
 
       const result = await service.updateLogo('church-1', file);
 
-      expect(storage.uploadFile).toHaveBeenCalledWith(file, 'church-logos');
+      expect(storage.uploadFile).toHaveBeenCalledWith({ ...file, originalname: 'logo.png', mimetype: 'image/png' }, 'church-logos');
       expect(prisma.igreja.update).toHaveBeenCalledWith({
         where: { id: 'church-1' },
-        data: { url_logo: '/uploads/church-logos/abc.jpg' },
+        data: { url_logo: updated.url_logo },
       });
-      expect(result.url_logo).toBe('/uploads/church-logos/abc.jpg');
+      expect(result.url_logo).toBe(updated.url_logo);
+    });
+    it('preserva o logo cadastrado quando o conteúdo enviado não é imagem', async () => {
+      const file = { originalname: 'logo.png', buffer: Buffer.from('inválido') } as Express.Multer.File;
+      await expect(service.updateLogo('church-1', file)).rejects.toThrow('Imagem inválida');
+      expect(storage.uploadFile).not.toHaveBeenCalled();
+      expect(prisma.igreja.update).not.toHaveBeenCalled();
     });
   });
 

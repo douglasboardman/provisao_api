@@ -16,6 +16,7 @@ import { hojeDaIgreja } from '../orgaos/relogio-igreja';
 import { ComposicaoService } from '../orgaos/composicao.service';
 import { Ator, contaDaSessao, camposConta, compativel, Conta, decisaoAtribuicoes, decidirAcaoModelo, fundamento, papeisDaConta, servicos, Tx } from './politica';
 import { filtrarAtribuicoesDeModelos } from './validade-modelo';
+import { servicosPrivativosTesouraria, tesoureiroDoConselho } from './competencia-tesouraria';
 
 const escolha = z.strictObject({ pessoa_id: z.uuid(), conta_id: z.uuid().nullable(), anterior_id: z.uuid().nullable(), fundamento: fundamento.optional() });
 const concessao = z.strictObject({ acao: servicos, inicio: z.iso.datetime({ offset: true }),
@@ -132,9 +133,13 @@ export class ContasAutorizacaoService {
       const atribuicoes = historicas.filter(r => r.geracao_vinculo === u.geracao_vinculo && !r.revogado_em);
       const agora = new Date();
       const consideradas = await filtrarAtribuicoesDeModelos(tx, u, historicas, agora);
-      const servicosPropostos = servicos.options.map(acao => ({
-        acao, rotulo: rotulosServico[acao], ...decisaoAtribuicoes(u, acao, consideradas.filter(r => r.acao === acao), agora),
-      }));
+      const tesoureiro = await tesoureiroDoConselho(tx, u, agora);
+      const servicosPropostos = servicos.options.map(acao => {
+        const decisao = !tesoureiro && servicosPrivativosTesouraria.includes(acao)
+          ? { permite: false, motivo: 'TESOUREIRO_NECESSARIO' }
+          : decisaoAtribuicoes(u, acao, consideradas.filter(r => r.acao === acao), agora);
+        return { acao, rotulo: rotulosServico[acao], ...decisao };
+      });
       const cargos: { contexto_id: string; contexto: string; cargo: string; origem_id: string }[] = [];
       if (u.ativo && u.conta_atuacao && u.pessoa_id) {
         const dia = await hojeDaIgreja(tx, u.igreja_id), data = new Date(dia);
@@ -172,6 +177,8 @@ export class ContasAutorizacaoService {
     const efetivas = await filtrarAtribuicoesDeModelos(tx, u, vigentes, agora);
     const ativos = new Set(codigosServico.filter(acao => modos.get(acao) !== 'PAUSADO' &&
       decisaoAtribuicoes(u, acao, efetivas.filter(r => r.acao === acao), agora).permite));
+    if (servicosPrivativosTesouraria.some(acao => ativos.has(acao)) && !await tesoureiroDoConselho(tx, u, agora))
+      for (const acao of servicosPrivativosTesouraria) ativos.delete(acao);
     const concessoes = [...new Set(efetivas.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
     const perfis = concessoes.length ? await tx.modelo_atribuicoes.findMany({
       where: { igreja_id: u.igreja_id, concessoes: { some: { id: { in: concessoes } } } },
