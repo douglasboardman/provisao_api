@@ -10,18 +10,28 @@ import { membresiaDashboard, periodosAte } from './dashboard-membresia';
 import type { Ator, Conta, Servico, Tx } from './politica';
 
 async function fluxoFinanceiro(tx: Tx, igreja: string, dia: string) {
-  const meses = periodosAte(dia, 12, 1);
+  const mesCorrente = dia.slice(0, 7);
   const totais = await tx.$queryRaw<{ mes: string; receitas: Prisma.Decimal; despesas: Prisma.Decimal }[]>`
     SELECT to_char(data_transacao, 'YYYY-MM') AS mes,
       SUM(CASE WHEN tipo_transacao = 'RECEITA' THEN valor ELSE 0 END) AS receitas,
       SUM(CASE WHEN tipo_transacao = 'DESPESA' THEN valor ELSE 0 END) AS despesas
-    FROM lancamentos WHERE igreja_id = ${igreja}
-      AND data_transacao BETWEEN ${meses[0].inicio}::date AND ${dia}::date
-    GROUP BY 1`;
-  return meses.map(({ mes }) => {
-    const total = totais.find(t => t.mes === mes);
+    FROM lancamentos WHERE igreja_id = ${igreja} AND data_transacao <= ${dia}::date
+    GROUP BY 1 ORDER BY 1 DESC LIMIT 13`;
+  const porMes = new Map(totais.map((t) => [t.mes, t]));
+  function valores(mes: string) {
+    const total = porMes.get(mes);
     return { mes, receitas: Number(total?.receitas ?? 0), despesas: Number(total?.despesas ?? 0) };
-  });
+  }
+
+  const ultimoEncerrado = totais.find((t) => t.mes < mesCorrente);
+  const primeiroDisponivel = totais.at(-1)?.mes;
+  const historico =
+    ultimoEncerrado && primeiroDisponivel
+      ? periodosAte(ultimoEncerrado.mes + '-01', 12, 1)
+          .filter((p) => p.mes >= primeiroDisponivel)
+          .map((p) => valores(p.mes))
+      : [];
+  return { historico, mes_corrente: valores(mesCorrente) };
 }
 
 function oficiaisDashboard(tx: Tx, igrejaId: string, dia: string) {
@@ -165,7 +175,7 @@ export async function consultarDashboard(tx: Tx, conta: Conta, ator: Ator, model
   const eclesiastico = pastoral || institucional || diaconal;
   const comFluxo = pastoral || diaconal || modelo === 'financeiro';
   const podeLerLancamentos = servicos.has('LANCAMENTOS_CONSULTAR');
-  const [pessoas, acoes, contas, lancamentos, transacoes, evolucao_financeira, membresia, oficiais, estrutura] = await Promise.all([
+  const [pessoas, acoes, contas, lancamentos, transacoes, financeiro, membresia, oficiais, estrutura] = await Promise.all([
     servicos.has('PESSOAS_CONSULTAR') ? tx.pessoas.count({ where }) : null,
     !institucional && servicos.has('ACOES_CONSULTAR') ? tx.acoes.count({ where }) : null,
     !institucional && servicos.has('CONTAS_CONSULTAR') ? tx.contas.count({ where }) : null,
@@ -190,8 +200,20 @@ export async function consultarDashboard(tx: Tx, conta: Conta, ator: Ator, model
     orgaos: orgaos?.length ?? null,
     oficiais: oficiais?.filter(o => o.vigente).length ?? null,
   } : { pessoas, acoes, contas, lancamentos };
-  return { modelo, dia, indicadores, pagina, fluxo: evolucao_financeira?.slice(-6) ?? null, evolucao_financeira,
-    recentes: transacoes?.slice(0, 5).map(t => ({ ...t, valor: Number(t.valor) })) ?? null,
-    membresia, oficiais, orgaos, diaconia: estrutura?.diaconia ?? null,
-    reunioes: estrutura?.reunioes ?? null, documentos: estrutura?.documentos ?? null };
+  return {
+    modelo,
+    dia,
+    indicadores,
+    pagina,
+    mes_corrente: financeiro?.mes_corrente ?? null,
+    fluxo: financeiro?.historico.slice(-6) ?? null,
+    evolucao_financeira: financeiro?.historico ?? null,
+    recentes: transacoes?.slice(0, 5).map((t) => ({ ...t, valor: Number(t.valor) })) ?? null,
+    membresia,
+    oficiais,
+    orgaos,
+    diaconia: estrutura?.diaconia ?? null,
+    reunioes: estrutura?.reunioes ?? null,
+    documentos: estrutura?.documentos ?? null,
+  };
 }

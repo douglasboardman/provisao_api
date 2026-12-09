@@ -11,6 +11,11 @@ const integration = process.env.E00_INTEGRATION === '1' ? describe : describe.sk
 integration('Página inicial por perfil', () => {
   const igreja = randomUUID(), outra = randomUUID(), inicio = new Date('2020-01-01');
   const hoje = new Date(new Date().toISOString().slice(0, 10));
+  const mesHistorico = new Date(Date.UTC(hoje.getUTCFullYear(), hoje.getUTCMonth() - 2, 1));
+  const totaisEsperados = {
+    fluxo: [{ mes: mesHistorico.toISOString().slice(0, 7), receitas: 99.95, despesas: 0 }],
+    mes_corrente: { mes: hoje.toISOString().slice(0, 7), receitas: 250, despesas: 50 },
+  };
   let db: PrismaService, app: INestApplication, admin: string, externo: string, conta: string;
   let perfil: string, concessao: string, titular: string, conselho: string, reuniao: string;
   let diaconoSemMandato: string;
@@ -86,6 +91,16 @@ integration('Página inicial por perfil', () => {
       if (!restrito) reuniao = r.id;
     }
     const banco = await db.contas.create({ data: { igreja_id: igreja, descricao: 'Caixa de teste', tipo_conta: 'CAIXA' } });
+    await db.lancamentos.create({
+      data: {
+        igreja_id: igreja,
+        usuario_id: admin,
+        conta_id: banco.id,
+        tipo_transacao: 'RECEITA',
+        valor: 99.95,
+        data_transacao: mesHistorico,
+      },
+    });
     await db.lancamentos.createMany({ data: Array.from({ length: 24 }, (_, i) => ({ igreja_id: igreja, usuario_id: admin,
       conta_id: banco.id, tipo_transacao: i < 20 ? 'RECEITA' : 'DESPESA', valor: 12.50, data_transacao: hoje })) });
   });
@@ -186,7 +201,7 @@ integration('Página inicial por perfil', () => {
     expect(pastoral.documentos).toBeNull();
     expect(pastoral.orgaos).toEqual(institucional.orgaos);
     expect(pastoral.oficiais).toEqual(institucional.oficiais);
-    expect(pastoral.indicadores).toEqual({ pessoas: 4, contas: null, acoes: null, lancamentos: 24 });
+    expect(pastoral).toHaveProperty('indicadores', { pessoas: 4, contas: null, acoes: null, lancamentos: 25 });
     expect(pastoral.membresia.evolucao).toHaveLength(12);
     expect(pastoral.membresia.evolucao[11].ativos).toBe(2);
     expect(pastoral.membresia.evolucao_semestral).toHaveLength(6);
@@ -195,9 +210,8 @@ integration('Página inicial por perfil', () => {
     expect(pastoral.membresia.evolucao_anual[4].ativos).toBe(2);
     await alterar('financeiro').expect(200);
     const financeiro = (await inicioDaConta()).body;
-    expect(financeiro.fluxo).toHaveLength(6);
-    expect(financeiro.fluxo[5]).toMatchObject({ receitas: 250, despesas: 50 });
-    expect(pastoral.fluxo).toEqual(financeiro.fluxo);
+    expect(financeiro).toMatchObject(totaisEsperados);
+    expect(pastoral).toMatchObject(totaisEsperados);
     expect(financeiro.recentes).toHaveLength(5);
     expect(financeiro.membresia).toBeNull();
   });
@@ -324,8 +338,7 @@ integration('Página inicial por perfil', () => {
         termino: termino.toISOString(), revisao_pendente: false }],
     });
     expect(dados.membresia.admissoes).toEqual(expect.arrayContaining([expect.objectContaining({ nome: diacono.pessoa.nome_completo })]));
-    expect(dados.fluxo).toHaveLength(6);
-    expect(dados.fluxo[5]).toMatchObject({ receitas: 250, despesas: 50 });
+    expect(dados).toMatchObject(totaisEsperados);
     expect(dados.documentos.map(d => d.id)).toContain(ata.id);
     expect(dados.documentos.map(d => d.id)).not.toContain(restrito.id);
   });
