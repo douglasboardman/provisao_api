@@ -12,6 +12,7 @@ const ListarLancamentosSchema = z.object({
   de: z.iso.date('Informe uma data inicial válida.').optional(),
   ate: z.iso.date('Informe uma data final válida.').optional(),
   page: inteiroPositivo.optional(),
+  per_page: inteiroPositivo.max(100).optional(),
   mes: inteiroPositivo.max(12).optional(),
   ano: inteiroPositivo.min(100).max(9999).optional(),
 }).refine(({ de, ate }) => !de || !ate || de <= ate, {

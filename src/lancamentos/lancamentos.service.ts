@@ -68,8 +68,9 @@ export class LancamentosService {
   }
 
   async findAll(igreja_id: string, filtros: ListarLancamentosDto = {}) {
-    const { page = 1, tipo, conta_id, pessoa_id, cat_receita_id, cat_despesa_id, de, ate, mes, ano } = filtros;
-    const per_page = 20;
+    const {
+      page = 1, per_page = 20, tipo, conta_id, pessoa_id, cat_receita_id, cat_despesa_id, de, ate, mes, ano,
+    } = filtros;
     const skip = (page - 1) * per_page;
     const where: Prisma.lancamentosWhereInput = { igreja_id };
     if (tipo) where.tipo_transacao = tipo;

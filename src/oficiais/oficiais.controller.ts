@@ -402,16 +402,18 @@ export class OficiaisController {
   }
 
   @ServicoDaRota('OFICIAIS_CONSULTAR')
+  @Get('pessoas/:id/ordenacoes-mandatos')
+  @Roles(Perfil.ADMINISTRADOR, Perfil.AUDITOR, Perfil.COMUM)
+  @Header('Cache-Control', 'private, no-store')
+  ordenacoesEMandatosDaPessoa(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
+    return this.oficiais.ordenacoesEMandatosDaPessoa(req.user, id);
+  }
+
+  @ServicoDaRota('OFICIAIS_CONSULTAR')
   @Get(':id/periodos')
   @Header('Cache-Control', 'private, no-store')
-  async listarPeriodos(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
-    const oficial = await this.prisma.oficial.findFirst({ where: { id, igreja_id: req.user.igreja_id }, select: { id: true } });
-    if (!oficial) throw new NotFoundException('Oficial não encontrado nesta igreja.');
-    const [mandatos, vinculos] = await Promise.all([
-      this.prisma.mandato_oficial.findMany({ where: { igreja_id: req.user.igreja_id, oficial_id: id }, select: { id: true, data_eleicao: true, data_posse: true, termino_previsto: true, termino_efetivo: true, revisoes_pendentes: { where: { revisado_em: null }, select: { id: true }, take: 1 } }, orderBy: { data_posse: 'desc' } }),
-      this.prisma.vinculo_pastoral.findMany({ where: { igreja_id: req.user.igreja_id, oficial_id: id }, select: { id: true, modalidade: true, concilio: true, data_inicio: true, data_fim: true, exercicio_institucional: true }, orderBy: { data_inicio: 'desc' } }),
-    ]);
-    return { mandatos: mandatos.map(({ revisoes_pendentes, ...m }) => ({ ...m, revisao_pendente: revisoes_pendentes.length > 0 })), vinculos };
+  listarPeriodos(@Request() req, @Param('id', ParseUUIDPipe) id: string) {
+    return this.oficiais.listarPeriodos(req.user.igreja_id, id);
   }
 
   @ServicoDaRota('OFICIAIS_CONSULTAR')

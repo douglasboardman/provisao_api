@@ -1,5 +1,6 @@
 import { gravarPorServico, exigirServicoNaTransacao } from '../autorizacao/escrita-servico';
-import type { Ator, Tx } from '../autorizacao/politica';
+import { podeServico } from '../autorizacao/operacao-atual';
+import { contaDaSessao, type Ator, type Tx } from '../autorizacao/politica';
 import { Prisma } from '@prisma/client';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { CreatePessoaDto } from './dto/create-pessoa.dto';
@@ -80,6 +81,28 @@ export class PessoasService {
       throw new NotFoundException(`Pessoa com o ID ${id} não encontrada.`);
     }
     return pessoa;
+  }
+
+  async ficha(id: string, ator: Ator) {
+    const igreja_id = ator.igreja_id;
+    const conta = await contaDaSessao(this.prisma, ator);
+    const verFamilia = await podeServico(this.prisma, conta, 'FAMILIAS_CONSULTAR');
+    const pessoa = await this.prisma.pessoas.findFirst({
+      where: { id, igreja_id },
+      include: {
+        tratamentos: { select: { descricao: true } },
+        profissao: { select: { nome: true } },
+        conjuge: { select: { nome_completo: true, igreja_id: true } },
+        grupos_familiares: verFamilia && { select: {
+          nome_familia: true, igreja_id: true,
+          pessoas: { where: { igreja_id, id: { not: id } }, orderBy: [{ nome_completo: 'asc' }, { id: 'asc' }],
+            select: { id: true, nome_completo: true } },
+        } },
+      },
+    });
+    if (!pessoa) throw new NotFoundException('Pessoa não encontrada.');
+    return { ...pessoa, conjuge: pessoa.conjuge?.igreja_id === igreja_id ? pessoa.conjuge.nome_completo : null,
+      grupos_familiares: pessoa.grupos_familiares?.igreja_id === igreja_id ? pessoa.grupos_familiares : null };
   }
 
   /**

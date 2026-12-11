@@ -86,6 +86,8 @@ export const filtrosAtuacaoSchema = z
 export const consultaAtuacaoSchema = z
   .object({
     ...filtrosAtuacaoSchema.shape,
+    arrolamento: z.literal('incluir').optional(),
+    versao: z.literal('atual').optional(),
     pagina: z
       .string()
       .regex(/^[0-9]{1,6}$/)

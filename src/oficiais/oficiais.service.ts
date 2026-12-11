@@ -1,10 +1,10 @@
-import { exigirServicoDoUsuario } from '../autorizacao/operacao-atual';
+import { exigirServicoDoUsuario, podeServico } from '../autorizacao/operacao-atual';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { logs_atividades_acao, oficial_evento_tipo, oficio_tipo, Prisma, usuarios_perfil } from '@prisma/client';
 import { z } from 'zod';
 import { exigirAcessoSensivel } from './acesso-sensivel.service';
 import { PrismaService } from '../prisma/prisma.service';
-import type { Ator } from '../autorizacao/politica';
+import { contaDaSessao, type Ator } from '../autorizacao/politica';
 import { exigirServicoHistorico } from './autorizacao-historico';
 import { transacaoSerializavel } from '../orgaos/idempotencia';
 
@@ -25,10 +25,63 @@ const encerramentoSchema = z.object({ motivo: texto, autoridade: texto, evidenci
 const vinculoSchema = z.object({ modalidade: texto, concilio: texto, ato: texto, data_inicio: dia, data_fim: dia.optional(), encerramento: encerramentoSchema.optional(), exercicio_institucional: z.boolean(), evidencia: texto }).strict().refine(v => (!v.data_fim && !v.encerramento) || (!!v.data_fim && !!v.encerramento && v.data_fim >= v.data_inicio));
 type Tx = Prisma.TransactionClient;
 
+const selecaoMandato = {
+  id: true,
+  data_eleicao: true,
+  data_posse: true,
+  termino_previsto: true,
+  termino_efetivo: true,
+  revisoes_pendentes: { where: { revisado_em: null }, select: { id: true }, take: 1 },
+} satisfies Prisma.mandato_oficialSelect;
+
+function apresentarMandato({ revisoes_pendentes, ...mandato }: Prisma.mandato_oficialGetPayload<{ select: typeof selecaoMandato }>) {
+  return { ...mandato, revisao_pendente: revisoes_pendentes.length > 0 };
+}
+
 /** Comandos internos de registro; o operador não representa o órgão que decidiu o ato. */
 @Injectable()
 export class OficiaisService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async listarPeriodos(igrejaId: string, oficialId: string) {
+    const oficial = await this.prisma.oficial.findFirst({ where: { id: oficialId, igreja_id: igrejaId }, select: { id: true } });
+    if (!oficial) throw new NotFoundException('Oficial não encontrado nesta igreja.');
+    const [mandatos, vinculos] = await Promise.all([
+      this.prisma.mandato_oficial.findMany({ where: { igreja_id: igrejaId, oficial_id: oficialId },
+        select: selecaoMandato, orderBy: { data_posse: 'desc' } }),
+      this.prisma.vinculo_pastoral.findMany({ where: { igreja_id: igrejaId, oficial_id: oficialId },
+        select: { id: true, modalidade: true, concilio: true, data_inicio: true, data_fim: true, exercicio_institucional: true },
+        orderBy: { data_inicio: 'desc' } }),
+    ]);
+    return { mandatos: mandatos.map(apresentarMandato), vinculos };
+  }
+
+  async ordenacoesEMandatosDaPessoa(ator: Ator, pessoaId: string) {
+    const igreja_id = ator.igreja_id;
+    const conta = await contaDaSessao(this.prisma, ator);
+    const podeConsultarAcervo = await podeServico(this.prisma, conta, 'HISTORICO_OFICIAIS_CONSULTAR');
+    const pessoa = await this.prisma.pessoas.findFirst({
+      where: { id: pessoaId, igreja_id },
+      select: { oficiais: { where: { igreja_id }, select: {
+        tipo: true,
+        eventos: { where: { igreja_id, tipo: 'ORDENACAO' }, select: { id: true, data_efeito: true } },
+        mandatos: { where: { igreja_id }, select: selecaoMandato },
+        registros_historicos: podeConsultarAcervo && {
+          where: { igreja_id, tipo: 'ORDENACAO' },
+          select: { id: true, data_evento: true, situacao_documental: true },
+        },
+      } } },
+    });
+    if (!pessoa) throw new NotFoundException('Pessoa não encontrada nesta igreja.');
+
+    const ordenacoes = pessoa.oficiais.flatMap(({ tipo, eventos, registros_historicos }) => [
+      ...eventos.map(e => ({ id: e.id, tipo, data: e.data_efeito, situacao_documental: null })),
+      ...(registros_historicos ?? []).map(r => ({ id: r.id, tipo, data: r.data_evento, situacao_documental: r.situacao_documental })),
+    ]).sort((a, b) => (b.data?.getTime() ?? -Infinity) - (a.data?.getTime() ?? -Infinity) || a.id.localeCompare(b.id));
+    const mandatos = pessoa.oficiais.flatMap(({ tipo, mandatos }) => mandatos.map(m => ({ ...apresentarMandato(m), tipo })))
+      .sort((a, b) => b.data_posse.getTime() - a.data_posse.getTime() || a.id.localeCompare(b.id));
+    return { ordenacoes, mandatos };
+  }
 
   private async autorizar(tx: Tx, igrejaId: string, usuarioId: string) {
     const usuario = await exigirServicoDoUsuario(tx, igrejaId, usuarioId, 'OFICIAIS_REGISTRAR');

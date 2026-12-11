@@ -3,7 +3,7 @@ import { contextosDasAtasRestritas, visibilidadeDocumentosSql } from './visibili
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { SecretariaBaseService, dataCivil, type AtorSecretaria, type Tx } from './secretaria-base.service';
+import { SecretariaBaseService, dataCivil, estadosConsultaDocumental, type AtorSecretaria, type Tx } from './secretaria-base.service';
 import { consultaAtuacaoSchema, filtrosAtuacaoSchema, resultadosResolucao } from './resolucoes.dto';
 import { validar } from './secretaria.dto';
 
@@ -40,7 +40,7 @@ const colunasAtuacao = ['autoria', 'coautoria', 'dissidencia', 'presenca', 'assi
 export class AtuacaoService {
   constructor(private readonly base: SecretariaBaseService) {}
 
-  private async fonte(tx: Tx, ator: AtorSecretaria, f: Filtros) {
+  private async fonte(tx: Tx, ator: AtorSecretaria, f: Filtros, { incluirArrolados = false, somenteVersaoAtual = false } = {}) {
     const conta = await this.base.operador(tx, ator);
     if (f.contexto) await this.base.contexto(tx, ator, f.contexto);
     const restritos = (await this.base.concessoes(tx, ator, f.contexto))
@@ -55,12 +55,23 @@ export class AtuacaoService {
       Prisma.sql`v.congelado_em IS NOT NULL`,
       visibilidadeDocumentosSql(restritos, atas),
     ];
+    if (somenteVersaoAtual) recorte.push(Prisma.sql`v.numero = d.versao_atual`);
     if (f.contexto) recorte.push(Prisma.sql`v.contexto_id = ${f.contexto}`);
-    if (conta.perfil === 'COMUM') {
+    if (incluirArrolados) recorte.push(Prisma.sql`d.excluido_em IS NULL`);
+    if (conta.perfil === 'COMUM' || incluirArrolados) {
       const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: ator.igreja_id }, include: { orgao: true } });
       const visiveis: string[] = [];
       for (const c of contextos) if (await this.base.contextoVisivel(tx, c, conta)) visiveis.push(c.id);
-      recorte.push(visiveis.length ? Prisma.sql`v.contexto_id IN (${Prisma.join(visiveis)})` : Prisma.sql`FALSE`);
+      const acessos = [visiveis.length ? Prisma.sql`v.contexto_id IN (${Prisma.join(visiveis)})` : Prisma.sql`FALSE`];
+      if (incluirArrolados) {
+        if (atas.length) acessos.push(Prisma.sql`(d.tipo = 'ATA' AND d.contexto_id IN (${Prisma.join(atas)}))`);
+        if (await this.base.podeConsultarAcervoConselho(tx, conta)) {
+          acessos.push(Prisma.sql`(NOT d.restrito AND d.estado::text IN (${Prisma.join(estadosConsultaDocumental)})
+            AND EXISTS (SELECT 1 FROM documento_versao atual WHERE atual.documento_id = d.id
+              AND atual.numero = d.versao_atual AND atual.congelado_em IS NOT NULL))`);
+        }
+      }
+      recorte.push(Prisma.sql`(${Prisma.join(acessos, ' OR ')})`);
     }
     if (f.de) recorte.push(Prisma.sql`v.data_documento >= ${dataCivil(f.de)}::date`);
     if (f.ate) recorte.push(Prisma.sql`v.data_documento <= ${dataCivil(f.ate)}::date`);
@@ -98,7 +109,7 @@ export class AtuacaoService {
           SELECT bool_or(${pessoa}::text IS NULL OR a.pessoa_id = ${pessoa}) AS atuou,
             string_agg(${this.nomeArrolado()}, '; ' ORDER BY a.retrato->>'nome', a.pessoa_id) AS nomes
           FROM resolucao_dissidente dd JOIN arrolado_documento a ON a.id = dd.arrolado_id
-          WHERE dd.resolucao_id = r.id
+          WHERE dd.resolucao_id = r.id AND NOT r.votacao_secreta
         ) diss
         WHERE ${Prisma.join(filtroResolucoes, ' AND ')}
       ), itens AS (
@@ -117,6 +128,7 @@ export class AtuacaoService {
             COALESCE(r.dissidencia, false) AS dissidencia
           `
           },
+          ${incluirArrolados ? Prisma.sql`a.id IS NOT NULL AS arrolado, a.papeis AS papeis_arrolado,` : Prisma.empty}
           EXISTS (
             SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF(v.participantes, 'null'), '[]')) presenca
             WHERE presenca->'presente' = 'true'::jsonb AND (${pessoa}::text IS NULL OR presenca->>'pessoa_id' = ${pessoa})
@@ -126,6 +138,7 @@ export class AtuacaoService {
             WHERE s.versao_id = v.id AND (${pessoa}::text IS NULL OR a.pessoa_id = ${pessoa})
           ) AS assinatura
         FROM versoes v
+        ${incluirArrolados ? Prisma.sql`LEFT JOIN arrolado_documento a ON a.versao_id = v.id AND a.pessoa_id = ${pessoa}` : Prisma.empty}
         ${
           resolucoes
             ? Prisma.sql`JOIN resolucoes r ON r.versao_id = v.id`
@@ -140,7 +153,7 @@ export class AtuacaoService {
         }
       ), selecionados AS (
         SELECT * FROM itens
-        ${pessoa ? Prisma.sql`WHERE autoria OR dissidencia OR presenca OR assinatura` : Prisma.empty}
+        ${pessoa ? Prisma.sql`WHERE autoria OR dissidencia OR presenca OR assinatura ${incluirArrolados ? Prisma.sql`OR arrolado` : Prisma.empty}` : Prisma.empty}
       )`;
   }
 
@@ -160,10 +173,13 @@ export class AtuacaoService {
   }
 
   consultar(ator: AtorSecretaria, entrada: unknown) {
-    const { pagina, ...filtros } = validar(consultaAtuacaoSchema, entrada);
+    const { pagina, arrolamento, versao, ...filtros } = validar(consultaAtuacaoSchema, entrada);
     return this.base.prisma.$transaction(
       async (tx) => {
-        const fonte = await this.fonte(tx, ator, filtros);
+        const fonte = await this.fonte(tx, ator, filtros, {
+          incluirArrolados: arrolamento === 'incluir' && filtros.tipo === 'registros' && !!filtros.pessoa,
+          somenteVersaoAtual: versao === 'atual',
+        });
         const [totais] = await tx.$queryRaw<
           (Record<(typeof colunasAtuacao)[number], number> & { total: number })[]
         >`${fonte}

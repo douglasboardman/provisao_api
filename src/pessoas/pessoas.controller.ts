@@ -60,6 +60,12 @@ export class PessoasController {
     return this.pessoasService.findOne(id, req.user.igreja_id);
   }
 
+  @ServicoDaRota('PESSOAS_CONSULTAR')
+  @Get(':id/ficha')
+  ficha(@Request() req, @Param('id') id: string) {
+    return this.pessoasService.ficha(id, req.user);
+  }
+
   /**
  * Acesso conforme as atribuições de serviço da conta.
    * Rota: PATCH /pessoas/:id
