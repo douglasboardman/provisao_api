@@ -6,7 +6,7 @@ import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
 import { PrismaService } from '../prisma/prisma.service';
 import { areasServico, codigosServico, rotulosServico } from './catalogo-servicos';
 import { Ator, camposConta, compativel, Conta, contaDaSessao, fundamento, servicos, Tx } from './politica';
-import { calendarioPerfis, qualificarPerfil } from './validade-modelo';
+import { calendarioPerfis, concessoesVigentes, qualificarPerfil } from './validade-modelo';
 
 const cargosElegiveis = { ativo: true, orgao: { ativo: true, tipo: { in: ['CONSELHO', 'JUNTA'] } } } satisfies Prisma.cargo_orgaoWhereInput;
 const oficioNome: Record<oficio_tipo, string> = {
@@ -197,6 +197,8 @@ export class ModelosAtuacaoService {
         throw new BadRequestException('Selecione uma conta comum ativa, vinculada e marcada para atuação.');
       const origem = await qualificarPerfil(tx, [modelo, ...modelo.requisitos_adicionais], igreja_id, alvo.pessoa_id, dia);
       if (!origem) throw new BadRequestException('A pessoa vinculada precisa exercer o mandato ou cargo exigido pelo perfil.');
+      if ((await concessoesVigentes(tx, alvo, agora, { modelo_id })).length)
+        throw new ConflictException('Esta conta já tem uma concessão vigente deste perfil.');
       const fim = origem.fimCivil ? (await tx.$queryRaw<{ fim: Date }[]>`
         SELECT (${origem.fimCivil}::date::timestamp AT TIME ZONE ${fuso}) AS fim
       `)[0].fim : null;
@@ -209,10 +211,10 @@ export class ModelosAtuacaoService {
       if (!confirmacao) return { previa, fim, itens, requisito: rotuloRequisito(origem.requisito) };
       if (confirmacao.previa !== previa) throw new ConflictException('O exercício ou as atribuições mudaram. Gere outra prévia.');
       const acoes = itens.filter(item => !item.sobreposta).map(item => item.acao);
-      if (!acoes.length) throw new ConflictException('Não há atribuições disponíveis para conceder.');
       const escopo = { igreja_id, usuario_id, pessoa_id: alvo.pessoa_id, geracao_vinculo: alvo.geracao_vinculo, inicio: agora, fim };
       const concessao = await tx.concessao_modelo_atuacao.create({ data: { ...escopo, modelo_id, qualificacao_id: origem.id } });
-      await tx.atribuicao_servico.createMany({ data: acoes.map(acao => ({ ...escopo, acao, concessao_modelo_id: concessao.id })) });
+      if (acoes.length)
+        await tx.atribuicao_servico.createMany({ data: acoes.map(acao => ({ ...escopo, acao, concessao_modelo_id: concessao.id })) });
       await this.auditar(tx, operador, 'ATRIBUIR_MODELO_ATUACAO', concessao.id, confirmacao.fundamento ?? 'Concessão de perfil de acesso.', {
         modelo_id, acoes, qualificacao_id: origem.id, fim: fim?.toISOString() ?? null,
       }, escopo);

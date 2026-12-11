@@ -15,7 +15,7 @@ import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
 import { hojeDaIgreja } from '../orgaos/relogio-igreja';
 import { ComposicaoService } from '../orgaos/composicao.service';
 import { Ator, contaDaSessao, camposConta, compativel, Conta, decisaoAtribuicoes, decidirAcaoModelo, fundamento, papeisDaConta, servicos, Tx } from './politica';
-import { filtrarAtribuicoesDeModelos } from './validade-modelo';
+import { concessoesVigentes, filtrarAtribuicoesDeModelos, filtrarPorConcessoes } from './validade-modelo';
 import { servicosPrivativosTesouraria, tesoureiroDoConselho } from './competencia-tesouraria';
 
 const escolha = z.strictObject({ pessoa_id: z.uuid(), conta_id: z.uuid().nullable(), anterior_id: z.uuid().nullable(), fundamento: fundamento.optional() });
@@ -174,16 +174,13 @@ export class ContasAutorizacaoService {
       geracao_vinculo: u.geracao_vinculo, revogado_em: null } });
     const vigentes = registros.filter(r => r.inicio <= agora && (!r.fim || r.fim > agora) &&
       servicos.safeParse(r.acao).success && compativel(u.perfil, r.acao as Servico));
-    const efetivas = await filtrarAtribuicoesDeModelos(tx, u, vigentes, agora);
+    const concessoes = await concessoesVigentes(tx, u, agora);
+    const efetivas = filtrarPorConcessoes(vigentes, concessoes);
     const ativos = new Set(codigosServico.filter(acao => modos.get(acao) !== 'PAUSADO' &&
       decisaoAtribuicoes(u, acao, efetivas.filter(r => r.acao === acao), agora).permite));
     if (servicosPrivativosTesouraria.some(acao => ativos.has(acao)) && !await tesoureiroDoConselho(tx, u, agora))
       for (const acao of servicosPrivativosTesouraria) ativos.delete(acao);
-    const concessoes = [...new Set(efetivas.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
-    const perfis = concessoes.length ? await tx.modelo_atribuicoes.findMany({
-      where: { igreja_id: u.igreja_id, concessoes: { some: { id: { in: concessoes } } } },
-      select: { nome: true, dashboard: true }, orderBy: { nome_normalizado: 'asc' },
-    }) : [];
+    const perfis = [...new Map(concessoes.map(c => [c.modelo_id, c.modelo])).values()];
     // Em mais de um perfil vigente, o primeiro especializado em ordem de nome define a página inicial.
     const modelo = perfis.find(p => p.dashboard !== 'padrao')?.dashboard ?? 'padrao';
     return { ativos, perfis, modelo };

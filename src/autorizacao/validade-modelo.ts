@@ -1,4 +1,4 @@
-import type { oficio_tipo } from '@prisma/client';
+import type { oficio_tipo, Prisma } from '@prisma/client';
 import { eventoVigente } from '../eventos-membresia/estado-temporal';
 import { composicaoNaTransacao } from '../orgaos/composicao.service';
 import { dataCivilNoFuso } from '../orgaos/relogio-igreja';
@@ -67,22 +67,36 @@ export async function qualificarPerfil<R extends RequisitoModelo>(
   return null;
 }
 
-export async function filtrarAtribuicoesDeModelos<R extends { concessao_modelo_id: string | null }>(
-  tx: Tx, conta: Conta, registros: R[], agora: Date,
-): Promise<R[]> {
-  const ids = [...new Set(registros.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
-  if (!ids.length) return registros;
-  if (!conta.conta_atuacao || !conta.pessoa_id) return registros.filter(r => !r.concessao_modelo_id);
+export async function concessoesVigentes(
+  tx: Tx, conta: Conta, agora: Date, recorte: Pick<Prisma.concessao_modelo_atuacaoWhereInput, 'id' | 'modelo_id'> = {},
+) {
+  if (!conta.ativo || !conta.conta_atuacao || !conta.pessoa_id || conta.perfil !== 'COMUM') return [];
   const [concessoes, { dia }] = await Promise.all([
-    tx.concessao_modelo_atuacao.findMany({ where: { id: { in: ids }, igreja_id: conta.igreja_id, usuario_id: conta.id,
+    tx.concessao_modelo_atuacao.findMany({ where: { ...recorte, igreja_id: conta.igreja_id, usuario_id: conta.id,
       pessoa_id: conta.pessoa_id, geracao_vinculo: conta.geracao_vinculo, revogado_em: null,
       inicio: { lte: agora }, OR: [{ fim: null }, { fim: { gt: agora } }] },
+      orderBy: [{ modelo: { nome_normalizado: 'asc' } }, { id: 'asc' }],
       include: { modelo: { include: { requisitos_adicionais: { orderBy: { ordem: 'asc' } } } } } }),
     calendarioPerfis(tx, conta.igreja_id, agora),
   ]);
   const validas = await Promise.all(concessoes.map(async c => {
     const origem = await qualificarPerfil(tx, [c.modelo, ...c.modelo.requisitos_adicionais], c.igreja_id, c.pessoa_id, dia, c.qualificacao_id);
-    return origem ? c.id : null;
+    return origem ? c : null;
   }));
-  return registros.filter(r => !r.concessao_modelo_id || validas.includes(r.concessao_modelo_id));
+  return validas.filter(c => c !== null);
+}
+
+export function filtrarPorConcessoes<R extends { concessao_modelo_id: string | null }>(
+  registros: R[], concessoes: { id: string }[],
+) {
+  const ids = new Set(concessoes.map(c => c.id));
+  return registros.filter(r => !r.concessao_modelo_id || ids.has(r.concessao_modelo_id));
+}
+
+export async function filtrarAtribuicoesDeModelos<R extends { concessao_modelo_id: string | null }>(
+  tx: Tx, conta: Conta, registros: R[], agora: Date,
+): Promise<R[]> {
+  const ids = [...new Set(registros.flatMap(r => r.concessao_modelo_id ? [r.concessao_modelo_id] : []))];
+  if (!ids.length) return registros;
+  return filtrarPorConcessoes(registros, await concessoesVigentes(tx, conta, agora, { id: { in: ids } }));
 }

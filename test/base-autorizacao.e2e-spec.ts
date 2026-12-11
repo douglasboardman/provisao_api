@@ -289,6 +289,25 @@ integration('Base de autorização por conta e por igreja', () => {
     expect((await http(conta, 'get', '/autorizacao/navegacao').expect(200)).body.perfis_atuacao).toEqual([]);
     expect((await me(conta)).servicos_propostos).toContainEqual(expect.objectContaining({ acao: 'AUDITORIA_CONSULTAR', permite: true }));
 
+    const { body: perfilSobreposto } = await http(admin, 'post', modelos).send({
+      ...entrada, nome: 'Secretário com atribuição individual', dashboard: 'institucional', acoes: ['AUDITORIA_CONSULTAR'],
+    }).expect(201);
+    const rotaSobreposta = modelos + '/' + perfilSobreposto.id + '/concessoes';
+    const { body: sobreposta } = await http(admin, 'post', rotaSobreposta + '/previa').send({ usuario_id: conta }).expect(201);
+    expect(sobreposta.itens).toEqual([expect.objectContaining({ acao: 'AUDITORIA_CONSULTAR', sobreposta: true })]);
+    const dadosConcessao = { usuario_id: conta, previa: sobreposta.previa };
+    const { body: vinculo } = await http(admin, 'post', rotaSobreposta).send(dadosConcessao).expect(201);
+    expect(vinculo.atribuidas).toBe(0);
+    await http(admin, 'post', rotaSobreposta).send(dadosConcessao).expect(409);
+    expect((await http(conta, 'get', '/autorizacao/navegacao').expect(200)).body)
+      .toMatchObject({ dashboard: 'institucional', perfis_atuacao: [perfilSobreposto.nome] });
+    await http(conta, 'get', '/autorizacao/dashboard').expect(200)
+      .expect(r => expect(r.body.modelo).toBe('institucional'));
+    await http(admin, 'post', '/autorizacao/concessoes-modelo/' + vinculo.id + '/revogar').send({}).expect(201);
+    expect((await http(conta, 'get', '/autorizacao/navegacao').expect(200)).body)
+      .toMatchObject({ dashboard: 'padrao', perfis_atuacao: [] });
+    expect((await me(conta)).servicos_propostos).toContainEqual(expect.objectContaining({ acao: 'AUDITORIA_CONSULTAR', permite: true }));
+
     const { body: nova } = await previa(admin, conta).expect(201);
     const respostas = await Promise.all([aplicar(admin, nova.previa), aplicar(revisor, nova.previa)]);
     expect(respostas.map(r => r.status).sort()).toEqual([201, 409]);
