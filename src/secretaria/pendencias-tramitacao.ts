@@ -1,6 +1,6 @@
 import { avaliarExigencias } from './exigencias-campos';
 import { BadRequestException } from '@nestjs/common';
-import { comporMesaAta, mesaComRetratos } from './mesa-da-ata';
+import { comporMesaAta, listaCompletaAta, mesaComRetratos, papeisMesaAta } from './mesa-da-ata';
 import { quorumDaAta, efetivosAta } from './regras-modelo-reuniao';
 import { ehCampoNumeracao } from './numeracao-campos';
 import { itensCampo, notasSemAtribuicao, ocorrencias, paragrafos, textosPagina } from './composicao-pagina';
@@ -70,7 +70,11 @@ export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoI
   return pendencias;
 }
 
-export function dadosConsolidadosAta(dados: ReuniaoInput, conteudo: VersaoInput['conteudo']): ReuniaoInput {
+export function dadosConsolidadosAta(
+  dados: ReuniaoInput,
+  conteudo: VersaoInput['conteudo'],
+  instalacaoFormal = false,
+): ReuniaoInput {
   const e = efetivosAta.safeParse(conteudo.efetivos);
   if (!e.success) {
     const dadosDaSessao = e.error.issues.some(i => !i.path.length || ['inicio', 'fim', 'local'].includes(String(i.path[0])));
@@ -79,15 +83,40 @@ export function dadosConsolidadosAta(dados: ReuniaoInput, conteudo: VersaoInput[
       : { destino: 'quorum-ata', message: 'Confira as contagens de presença e quórum da ata.' });
   }
   const efetivos = e.data;
-  const participantes = comporMesaAta(dados.participantes, conteudo.mesa_ata, id => ({ pessoa_id: id, presente: true, papeis: [], pode_propor: false }));
   const modelo = dados.modelo_reuniao;
   const quorum = quorumDaAta(dados, efetivos);
+  let participantes = dados.participantes;
   if (conteudo.comparecimento) {
     const ids = new Set(Object.values(conteudo.comparecimento.listas).flat());
     if (ids.size > efetivos.presentes) throw new BadRequestException({ destino: 'quorum-ata', message: 'A contagem de presentes precisa incluir todos os comparecentes da ata.' });
-    if (participantes.some(p => p.presente && !ids.has(p.pessoa_id)))
+    if (Object.values(conteudo.mesa_ata ?? {}).some((id) => id && !ids.has(id)))
+      throw new BadRequestException({
+        destino: 'mesa',
+        message: 'Escolha os titulares da mesa entre os comparecentes da ata.',
+      });
+    if (!instalacaoFormal && listaCompletaAta(conteudo)) {
+      const novos = new Set(ids);
+      participantes = participantes.map((p) => {
+        novos.delete(p.pessoa_id);
+        if (!ids.has(p.pessoa_id)) return { ...p, presente: false };
+        if (p.presente) return p;
+        // A confirmação de presença, por si só, não instala um antigo titular na mesa.
+        const papeis = p.papeis.filter((papel) => !papeisMesaAta.some((m) => m === papel));
+        return { ...p, presente: true, papeis: papeis.length ? papeis : ['PARTICIPANTE'] };
+      });
+      for (const pessoa_id of novos) {
+        participantes.push({ pessoa_id, presente: true, papeis: ['PARTICIPANTE'], pode_propor: false });
+      }
+    } else if (participantes.some((p) => p.presente && !ids.has(p.pessoa_id))) {
       throw new BadRequestException({ destino: 'comparecentes', message: 'Inclua nas listas da ata os participantes registrados como presentes na reunião.' });
+    }
   }
+  participantes = comporMesaAta(participantes, conteudo.mesa_ata, (id) => ({
+    pessoa_id: id,
+    presente: true,
+    papeis: [],
+    pode_propor: false,
+  }));
   if (efetivos.presentes < participantes.filter(p=>p.presente).length)
     throw new BadRequestException({ destino: 'quorum-ata', message: 'O total da lista precisa incluir os participantes registrados como presentes.' });
   if (!quorum?.atingido) throw new BadRequestException({ destino: 'quorum-ata', message: 'Confira o universo, a composição e o quórum mínimo da convocação.' });
@@ -97,7 +126,8 @@ export function dadosConsolidadosAta(dados: ReuniaoInput, conteudo: VersaoInput[
     local_efetivo: efetivos.local, quorum_minimo: quorum.minimo, quorum_conferido: true,
     universo_informado: efetivos.universo,
     competencia: modelo?.finalidade ?? dados.competencia, fundamento_quorum: modelo?.configuracao.fundamentacao ?? dados.fundamento_quorum };
-  return conteudo.mesa_ata ? validar(reuniaoDadosSchema, consolidado) : consolidado;
+  delete consolidado.quorum_automatico;
+  return validar(reuniaoDadosSchema, consolidado);
 }
 
 export function pendenciasMesa(dados: ReuniaoInput, participantes: { presente: boolean; papeis: string[] }[], minuta?: VersaoInput['conteudo']): PendenciaTramitacao[] {

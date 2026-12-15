@@ -574,7 +574,7 @@ export class MinhaAssembleiaService {
         universo:dados.universo_informado,habilitados_presentes:votos.votantes_presentes?.length ?? votos.presentes};
       const contexto = await tx.contexto_secretaria.findUniqueOrThrow({ where: { id: g.contexto_id }, include: { orgao: true } });
       await resolverComparecimento(tx, s.r, contexto.orgao, dados, config, conteudo);
-      const encerrada = dto.validar(dto.reuniaoDadosSchema,dadosConsolidadosAta(dados,conteudo));
+      const encerrada = dadosConsolidadosAta(dados, conteudo, true);
       const registrado = s.r.local_efetivo_retrato as { descritivo: string } | null;
       await tx.reuniao.update({ where: { id: s.r.id }, data: { dados: json(encerrada), revisao: { increment: 1 },
         ...(registrado && registrado.descritivo !== v.local && { local_efetivo_id: null, local_efetivo_retrato: Prisma.DbNull }) } });

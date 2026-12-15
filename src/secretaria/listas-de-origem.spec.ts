@@ -36,6 +36,30 @@ describe('Contrato das listas de origem', () => {
     return { preparar, versao, config, descritor };
   }
 
+  it('carrega a pauta da reunião agendada ao reabrir uma ata salva sem itens e sem horário de início', async () => {
+    const { config, versao } = await prepararPauta(false);
+    const agendada = {
+      ...reuniao,
+      dados: { situacao: 'AGENDADA', inicio: null },
+      itens_pauta: reuniao.itens_pauta.slice(0, 2),
+    };
+    versao.conteudo.valores = valoresPaginaSchema.parse({
+      [campo]: { ...versao.conteudo.valores![campo], valor: [], lista: { chaves: [], resumos: [] } },
+    });
+    const fontes = { previsto: false, ata: true, reuniao: agendada };
+    const previa = await prepararCampos({} as Tx, igreja, config, versao, fontes, {}, null, structuredClone(versao));
+    const descritor = descreverCampos(config, versao.conteudo, null, {
+      tipo: 'secretaria',
+      ata: true,
+      listasOriginais: previa.pautasOriginais,
+    })[campo];
+    expect(previa.valores[campo]).toMatchObject({
+      valor: ['Mesmo nome', 'Outro assunto'],
+      lista: { chaves: itens.slice(0, 2) },
+    });
+    expect(descritor.itens_disponiveis).toEqual(agendada.itens_pauta.map((i) => ({ chave: i.id, valor: i.descricao })));
+  });
+
   it('identifica os itens homônimos da pauta e preserva a origem e a ordem da seleção', async () => {
     const { versao, preparar, descritor, config } = await prepararPauta(false);
     expect(descritor().operacoes_lista).toEqual(['selecionar_itens']);

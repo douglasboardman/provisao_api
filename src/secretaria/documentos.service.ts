@@ -20,7 +20,7 @@ import { ocorrencias, itensCampo } from './composicao-pagina';
 import { exigirEditorPagina } from './liberacao-editor';
 import { copiarOrigem, resolverOrigem, versoesElegiveis } from './encadeamento';
 import { mesaComRetratos } from './mesa-da-ata';
-import { resolverComparecimento } from './comparecimento-ata';
+import { resolverComparecimento, sincronizarParticipantesAta } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao, type PendenciaTramitacao } from './pendencias-tramitacao';
 import { campoDestinatarios, resolverDestinatarios } from './destinatarios';
@@ -598,10 +598,17 @@ export class DocumentosService {
       const dados = dto.validar(dto.reuniaoDadosSchema, r.dados);
       if (r.data > dataCivil(entrada.data_documento) || r.data > dataCivil(await hojeDaIgreja(tx, a.igreja_id))) throw new BadRequestException('Confira a data do ato e aguarde a realização da reunião para formalizar a ata.');
       if (entrada.data_documento > await hojeDaIgreja(tx, a.igreja_id)) throw new BadRequestException('A data da ata ainda é futura.');
-      const consolidados = dadosConsolidadosAta(dados, entrada.conteudo);
-      if (entrada.conteudo.mesa_ata && !isDeepStrictEqual(consolidados.participantes, dados.participantes) &&
-        await tx.documento_versao.count({ where: { igreja_id: a.igreja_id, reuniao_id: r.id, congelado_em: { not: null }, documento: { tipo: 'ATA' } } }))
-        throw new ConflictException('A mesa já foi formalizada em outra ata desta reunião. Confira os titulares registrados.');
+      const consolidados = dadosConsolidadosAta(dados, entrada.conteudo, r.instalacao_formal);
+      validarResolucoes(entrada, config, consolidados, r.itens_pauta, m.tipo);
+      if (
+        !isDeepStrictEqual(consolidados.participantes, dados.participantes) &&
+        (await tx.documento_versao.count({
+          where: { igreja_id: a.igreja_id, reuniao_id: r.id, congelado_em: { not: null }, documento: { tipo: 'ATA' } },
+        }))
+      )
+        throw new ConflictException(
+          'A mesa e as presenças já foram formalizadas em outra ata desta reunião. Confira os participantes registrados.',
+        );
       const encerramento = Date.parse(consolidados.fim!);
       if (encerramento > Date.now()) {
         const configuracao = await tx.configuracao_fuso_igreja.findUnique({ where: { igreja_id: a.igreja_id }, select: { fuso_iana: true } });
@@ -834,7 +841,11 @@ export class DocumentosService {
           const reuniao = await this.cadastros.reuniao(tx, a, atual.reuniao_id!);
           const mesa = reuniao.instalacao_formal ? await mesaVigente(tx, reuniao) : null;
           if (reuniao.instalacao_formal && !mesa) throw new BadRequestException('Instale a mesa antes de registrar a aprovação.');
-          const efetivos = dadosConsolidadosAta(dto.reuniaoDadosSchema.parse(reuniao.dados), entrada.conteudo);
+          const efetivos = dadosConsolidadosAta(
+            dto.reuniaoDadosSchema.parse(reuniao.dados),
+            entrada.conteudo,
+            reuniao.instalacao_formal,
+          );
           await tx.deliberacao_ata.create({ data: { igreja_id: a.igreja_id, contexto_id: d.contexto_id, versao_id: atual.id,
             reuniao_id: reuniao.id, mesa_id: mesa?.id, data: dataCivil(entrada.data_documento), resultado: 'APROVADA',
             autoridade: registro.autoridade, evidencia: registro.evidencia, revisao_conteudo: atual.revisao_conteudo + (mudouTeor ? 1 : 0),
@@ -861,21 +872,12 @@ export class DocumentosService {
         if (coleta && modalidade === 'ELETRONICA') await this.artefatos.assinaturas.conferirCanaisAta(tx, a.igreja_id, arrolados);
         if (d.tipo === 'ATA' && atual.reuniao_id) {
           const origem = await this.cadastros.reuniao(tx,a,atual.reuniao_id);
-          const consolidado = dadosConsolidadosAta(dto.reuniaoDadosSchema.parse(origem.dados),entrada.conteudo);
-          if (entrada.conteudo.mesa_ata) {
-            const registrados = new Map(origem.participantes.map(p => [p.pessoa_id, p]));
-            for (const p of consolidado.participantes) {
-              const registro = registrados.get(p.pessoa_id);
-              if (registro) {
-                if (registro.presente !== p.presente || !isDeepStrictEqual(registro.papeis, p.papeis))
-                  await tx.participante_reuniao.update({ where: { id: registro.id }, data: { presente: p.presente, papeis: p.papeis } });
-              } else {
-                const pessoa = await tx.pessoas.findFirstOrThrow({ where: { id: p.pessoa_id, igreja_id: origem.igreja_id }, select: { nome_completo: true } });
-                await tx.participante_reuniao.create({ data: { reuniao_id: origem.id, igreja_id: origem.igreja_id, contexto_id: origem.contexto_id,
-                  pessoa_id: p.pessoa_id, presente: p.presente, papeis: p.papeis, retrato: { nome: pessoa.nome_completo } } });
-              }
-            }
-          }
+          const dados = dto.reuniaoDadosSchema.parse(origem.dados);
+          const consolidado = dadosConsolidadosAta(dados, entrada.conteudo, origem.instalacao_formal);
+          // A ata pode ter sua própria mesa e lista nominal sem expor os nomes na reunião pública.
+          if (d.restrito && !origem.restrito) consolidado.participantes = dados.participantes;
+          else if (!isDeepStrictEqual(consolidado.participantes, dados.participantes))
+            await sincronizarParticipantesAta(tx, origem, consolidado.participantes, entrada.conteudo);
           const endereco=origem.local_efetivo_retrato as {descritivo?:string} | null;
           const mudouLocal=endereco && endereco.descritivo!==consolidado.local_efetivo;
           await tx.reuniao.update({where:{id:origem.id},data:{dados:json(consolidado),revisao:{increment:1},
@@ -964,7 +966,10 @@ export class DocumentosService {
       const r = await this.cadastros.reuniao(tx, a, v.reuniao_id);
       const origem = await this.cadastros.reuniao(tx, a, atual.reuniao_id!);
       const registro = dto.validar(dto.reuniaoDadosSchema, r.dados);
-      const rd = r.id===origem.id ? dadosConsolidadosAta(registro,dto.conteudoSchema.parse(atual.conteudo)) : registro;
+      const rd =
+        r.id === origem.id
+          ? dadosConsolidadosAta(registro, dto.conteudoSchema.parse(atual.conteudo), r.instalacao_formal)
+          : registro;
       await this.cadastros.conferirConvocacao(tx,a,r.contexto_id,rd,r.id,registro);
       if (rd.situacao && !['EM_ANDAMENTO', 'ENCERRADA'].includes(rd.situacao))
         throw new BadRequestException('A reunião deliberativa exige realização registrada.');
@@ -1252,7 +1257,7 @@ export class DocumentosService {
             sugestoes_arrolados = await this.base.atuacao.sugerirArrolados(tx, await this.base.contexto(tx, a, d.contexto_id),
               config.data, atual.data_documento.toISOString().slice(0,10), presencas);
             if (dados.success) {
-              const consolidados = dadosConsolidadosAta(dados.data, conteudo.data);
+              const consolidados = dadosConsolidadosAta(dados.data, conteudo.data, r.instalacao_formal);
               pendencias.push(...pendenciasMesa(consolidados, consolidados.participantes, d.identificacao_livro || dados.data.situacao ? conteudo.data : undefined));
             }
           } catch (erro) {

@@ -1,3 +1,7 @@
+import { apurarQuorumReuniao, resolverComparecimento } from './comparecimento-ata';
+import { mesaComRetratos } from './mesa-da-ata';
+import type { ConfiguracaoModelo } from './secretaria.dto';
+import type { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { configuracaoReuniao, calcularQuorum, quorumDaAta, validarClassificacaoModelo, validarIntervalo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta } from './pendencias-tramitacao';
@@ -82,6 +86,85 @@ describe('Modelos e realização da reunião', () => {
     });
     expect(r.participantes).toHaveLength(4);
   });
+  it('usa o mesmo rol na data da reunião e na ata e separa visitantes de habilitados', async () => {
+    const r = { id: randomUUID(), igreja_id: randomUUID(), contexto_id: randomUUID() };
+    const orgao = { id: randomUUID(), tipo: 'ASSEMBLEIA_GERAL' };
+    const pessoas = dados.participantes.map((p) => ({ id: p.pessoa_id, nome_completo: p.pessoa_id }));
+    const rol = pessoas.slice(0, 3).map((p) => ({
+      pessoa_id: p.id,
+      nome: p.nome_completo,
+      rol: 'COMUNGANTES',
+      data_evento: new Date('2020-01-01'),
+      ordem_dia: 1,
+    }));
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue(rol),
+      pessoas: {
+        findMany: jest.fn().mockResolvedValue([pessoas[0], pessoas[3]]),
+      },
+    } as unknown as Prisma.TransactionClient;
+    const participantes = dados.participantes.map((p, i) => ({ ...p, presente: i === 0 || i === 3 }));
+    const previa = await apurarQuorumReuniao(tx, r, orgao, { ...dados, participantes });
+    expect(previa).toEqual({
+      presentes: 2,
+      habilitados_presentes: 1,
+      universo: 3,
+      quorum: { minimo: 1, atingido: true },
+    });
+    const minuta = { ...ata, comparecimento: { automatico: true, listas: { geral: [pessoas[0].id, pessoas[3].id] } } };
+    expect(await resolverComparecimento(tx, r, orgao, dados, {} as ConfiguracaoModelo, minuta)).toEqual(previa.quorum);
+    expect(minuta.efetivos).toMatchObject({ presentes: 2, habilitados_presentes: 1, universo: 3 });
+  });
+
+  it('faz prevalecer a lista completa sem duplicar pessoas nem conceder competência para propor', () => {
+    const [presidente, secretario, ausente, substituido] = dados.participantes;
+    const novo = randomUUID();
+    const participantes = [
+      { ...presidente, papeis: ['PRESIDENTE'], pode_propor: true },
+      { ...secretario, presente: false, papeis: ['PRESIDENTE'] },
+      ausente,
+      { ...substituido, papeis: ['SECRETARIO'] },
+    ];
+    const minuta = {
+      ...ata,
+      efetivos: { ...ata.efetivos, presentes: 3, habilitados_presentes: 3, universo: 9 },
+      comparecimento: {
+        automatico: true,
+        listas: { geral: [presidente.pessoa_id, secretario.pessoa_id], outra: [novo, presidente.pessoa_id] },
+      },
+      mesa_ata: { SECRETARIO: secretario.pessoa_id },
+    };
+    const r = dadosConsolidadosAta({ ...dados, participantes, quorum_automatico: true }, minuta);
+    expect(r.participantes).toEqual([
+      participantes[0],
+      { ...secretario, papeis: ['PARTICIPANTE', 'SECRETARIO'] },
+      { ...ausente, presente: false },
+      { ...participantes[3], presente: false },
+      { pessoa_id: novo, presente: true, pode_propor: false, papeis: ['PARTICIPANTE'] },
+    ]);
+    expect(r).toMatchObject({
+      pauta: dados.pauta,
+      situacao: 'ENCERRADA',
+      total_presentes: 3,
+      universo_informado: 9,
+      quorum_minimo: 3,
+    });
+    expect(r.quorum_automatico).toBeUndefined();
+    expect(
+      mesaComRetratos(
+        participantes.map((p) => ({ ...p, retrato: {} })),
+        minuta,
+      ).map((p) => p.pessoa_id),
+    ).toEqual([presidente.pessoa_id, secretario.pessoa_id]);
+    expect(() => dadosConsolidadosAta(dados, minuta, true)).toThrow(/participantes registrados/);
+    expect(() => dadosConsolidadosAta(dados, { ...minuta, efetivos: ata.efetivos })).toThrow(
+      /participantes registrados/,
+    );
+    expect(() => dadosConsolidadosAta(dados, { ...minuta, mesa_ata: { PRESIDENTE: ausente.pessoa_id } })).toThrow(
+      /titulares/,
+    );
+  });
+
   it('aplica o quórum da convocação selecionada e distingue assinantes de habilitados', () => {
     const menor = { ...ata, efetivos: { ...ata.efetivos, habilitados_presentes: 30 } };
     expect(() => dadosConsolidadosAta(dados, menor)).toThrow(/quórum/);

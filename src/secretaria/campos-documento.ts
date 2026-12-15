@@ -95,8 +95,10 @@ export async function prepararCampos(tx: Tx, igreja_id: string, config: Configur
     const candidatos = mesaComRetratos(r?.participantes ?? [], v.conteudo).filter(p => p.presente && p.papeis.includes(papel));
     return candidatos.length === 1 ? (candidatos[0].retrato as { nome: string }).nome : null;
   }
-  const pauta = (fontes.previsto || emSessao ? r?.itens_pauta ?? [] : [])
-    .map(item => ({ id: item.id, descricao: limparItemPauta(item.descricao) })).filter(item => item.descricao);
+  const pautaDisponivel = fontes.previsto || emSessao || (fontes.ata && dados?.situacao === 'AGENDADA');
+  const pauta = (pautaDisponivel ? (r?.itens_pauta ?? []) : [])
+    .map((item) => ({ id: item.id, descricao: limparItemPauta(item.descricao) }))
+    .filter((item) => item.descricao);
   const valoresFonte: Record<string, unknown> = {
     'contexto.nome': fontes.contexto?.nome, 'contexto.sigla': fontes.contexto?.sigla,
     'documento.assunto': v.assunto, 'documento.data_documento': v.data_documento,

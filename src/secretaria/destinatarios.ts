@@ -26,8 +26,13 @@ export async function orgaosParaDestinatarios(tx: Tx, conta: Conta, atuacao: Atu
   return orgaos.filter(orgao => fichaNominal(acesso, orgao));
 }
 
-async function integrantesDoOrgao(tx: Tx, igreja_id: string, atuacao: AtuacaoModeloService,
-  orgao: Awaited<ReturnType<typeof orgaosParaDestinatarios>>[number], dia: string) {
+export async function integrantesDoOrgao(
+  tx: Tx,
+  igreja_id: string,
+  atuacao: AtuacaoModeloService,
+  orgao: Awaited<ReturnType<typeof orgaosParaDestinatarios>>[number],
+  dia: string,
+) {
   if (orgao.tipo === 'CONSELHO' || orgao.tipo === 'JUNTA') {
     const composicao = await atuacao.composicaoDoOrgao(tx, { igreja_id, orgao_id: orgao.id, orgao }, dia);
     return composicao.membros.map(p => p.pessoa_id);

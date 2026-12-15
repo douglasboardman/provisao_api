@@ -5,7 +5,8 @@ import { quorumDoModelo, configuracaoReuniao, validarClassificacaoModelo, valida
 import { permissoesAtas } from './sigilo-ata';
 import { contextosDasAtasRestritas, filtroVisibilidadeDocumentos } from './visibilidade-documentos';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
-import { campoDestinatarios, orgaosParaDestinatarios } from './destinatarios';
+import { campoDestinatarios, integrantesDoOrgao, orgaosParaDestinatarios } from './destinatarios';
+import { apurarQuorumReuniao } from './comparecimento-ata';
 import { decidirAcaoModelo, papeisDaConta } from '../autorizacao/politica';
 import { contextoPorExtenso } from './contexto-por-extenso';
 import { ehPapelMesa, conferirVotacao, mesaVigente } from './mesa-assembleia';
@@ -712,6 +713,45 @@ export class SecretariaCadastrosService {
     return r;
   }
 
+  integrantesReuniao(a: AtorSecretaria, id: string, data: string) {
+    const dia = dto.validar(dto.dia, data);
+    return this.base.prisma.$transaction(
+      async (tx) => {
+        const r = await this.reuniao(tx, a, id);
+        const conta = await this.base.preparar(tx, a, r.contexto_id);
+        const c = await this.base.contexto(tx, a, r.contexto_id);
+        const [orgao] = await orgaosParaDestinatarios(tx, conta, this.base.atuacao, [c.orgao.id]);
+        if (!orgao) throw new ForbiddenException('Sua conta não tem acesso à lista de integrantes deste órgão.');
+        const ids = await integrantesDoOrgao(tx, a.igreja_id, this.base.atuacao, orgao, dia);
+        return [...new Set(ids)];
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
+  previaQuorumReuniao(a: AtorSecretaria, id: string, entrada: unknown) {
+    const { revisao, presentes, ...opcoes } = dto.validar(dto.previaQuorumSchema, entrada);
+    return this.base.prisma.$transaction(
+      async (tx) => {
+        const r = await this.reuniao(tx, a, id);
+        await this.base.preparar(tx, a, r.contexto_id);
+        this.base.conferirRevisao(r.revisao, revisao);
+        const anterior = dto.validar(dto.reuniaoDadosSchema, r.dados);
+        const dados = {
+          ...anterior,
+          ...opcoes,
+          participantes: presentes.map((pessoa_id) => ({ pessoa_id, presente: true, papeis: ['PARTICIPANTE'] })),
+        };
+        await this.conferirConvocacao(tx, a, r.contexto_id, dados, id, anterior);
+        const quantidade = await tx.pessoas.count({ where: { igreja_id: a.igreja_id, id: { in: presentes } } });
+        if (quantidade !== presentes.length) throw new BadRequestException('Confira as pessoas presentes na reunião.');
+        const c = await this.base.contexto(tx, a, r.contexto_id);
+        return apurarQuorumReuniao(tx, r, c.orgao, dados);
+      },
+      { isolationLevel: 'RepeatableRead' },
+    );
+  }
+
   async carregarReuniao(tx: Tx, igreja: string, id: string) {
     const r = await tx.reuniao.findFirst({ where: { id, igreja_id: igreja }, include: incluirReuniao });
     if (!r) throw new NotFoundException('Reunião não encontrada.');
@@ -1091,6 +1131,18 @@ export class SecretariaCadastrosService {
         throw new BadRequestException('Reunião formalizada é preservada; registre reunião/ato complementar.');
       await this.conferirConvocacao(tx, a, r.contexto_id, v.dados, id, dto.reuniaoDadosSchema.parse(r.dados));
       await this.validarReuniao(tx, a, r.contexto_id, v.dados);
+      if (v.dados.quorum_automatico) {
+        const c = await this.base.contexto(tx, a, r.contexto_id);
+        const apurado = await apurarQuorumReuniao(tx, r, c.orgao, v.dados);
+        if (!apurado.quorum?.atingido) v.dados.quorum_conferido = false;
+        if (
+          v.dados.total_presentes !== apurado.presentes ||
+          v.dados.universo_informado !== apurado.universo ||
+          (apurado.quorum && v.dados.quorum_minimo !== apurado.quorum.minimo)
+        ) {
+          throw new ConflictException('A apuração mudou. Atualize a prévia do quórum antes de salvar.');
+        }
+      }
       const anterior = dto.validar(dto.reuniaoDadosSchema, r.dados);
       const reagendada =
         v.dados.situacao === 'AGENDADA' ||

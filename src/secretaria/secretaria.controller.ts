@@ -127,6 +127,28 @@ export class SecretariaController {
   @Get('reunioes/:id')
   @Header('Cache-Control', 'private, no-store')
   reuniao(@Request() req: RequestSecretaria, @Param('id', ParseUUIDPipe) id: string) { return this.cadastros.consultarReuniao(req.user, id); }
+
+  @Get('reunioes/:id/integrantes')
+  @Header('Cache-Control', 'private, no-store')
+  integrantesReuniao(
+    @Request() req: RequestSecretaria,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query('data') data: string,
+  ) {
+    return this.cadastros.integrantesReuniao(req.user, id, data);
+  }
+
+  @Post('reunioes/:id/previa-quorum')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  previaQuorumReuniao(
+    @Request() req: RequestSecretaria,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dados: unknown,
+  ) {
+    return this.cadastros.previaQuorumReuniao(req.user, id, dados);
+  }
+
   @Post('contextos') criarContexto(@Request() req: RequestSecretaria, @Body() b: unknown) { return this.cadastros.criarContexto(req.user, b); }
   @Header('Cache-Control', 'private, no-store')
   @Get('competencias') competencias(@Request() req: RequestSecretaria) { return this.cadastros.listarCompetencias(req.user); }

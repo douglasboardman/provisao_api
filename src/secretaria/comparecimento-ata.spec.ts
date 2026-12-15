@@ -1,5 +1,11 @@
+import type { Prisma } from '@prisma/client';
 import type { VersaoInput } from './secretaria.dto';
-import { classificarPresentesDaMesa, contarComparecentes, sincronizarPresencasDaMesa } from './comparecimento-ata';
+import {
+  classificarPresentesDaMesa,
+  contarComparecentes,
+  sincronizarParticipantesAta,
+  sincronizarPresencasDaMesa,
+} from './comparecimento-ata';
 import { calcularQuorum } from './regras-modelo-reuniao';
 
 describe('comparecimento da ata', () => {
@@ -39,5 +45,59 @@ describe('comparecimento da ata', () => {
     ]);
     expect(registro.listas).toEqual({ geral: ['c'], convidados: ['b'] });
     expect(registro.nomes).toEqual({ b: 'Beto', c: 'Caio' });
+  });
+});
+
+describe('Participantes na formalização da ata', () => {
+  it('atualiza as presenças e a mesa, preservando os vínculos e incluindo só os novos nomes', async () => {
+    const participante_reuniao = { update: jest.fn(), updateMany: jest.fn(), createMany: jest.fn() };
+    const tx = { participante_reuniao } as unknown as Prisma.TransactionClient;
+    const antes = ['mantida', 'ausente', 'presente', 'secretaria'].map((pessoa_id) => ({
+      id: 'registro-' + pessoa_id,
+      pessoa_id,
+      presente: pessoa_id !== 'presente',
+      papeis: ['PARTICIPANTE'],
+    }));
+    const origem = { igreja_id: 'igreja', contexto_id: 'ctx', id: 'reuniao', participantes: antes };
+    const vinculo = { igreja_id: 'igreja', contexto_id: 'ctx', reuniao_id: 'reuniao' };
+    const nova = { pessoa_id: 'nova', presente: true, papeis: ['PARTICIPANTE'] };
+    const conteudo: VersaoInput['conteudo'] = {
+      teor: '',
+      campos: {},
+      anexos: [],
+      arrolados: [],
+      comparecimento: {
+        automatico: true,
+        listas: { geral: ['mantida', 'presente', 'secretaria', 'nova'] },
+        nomes: { nova: 'Ana' },
+      },
+    };
+    await sincronizarParticipantesAta(
+      tx,
+      origem,
+      [
+        antes[0],
+        { ...antes[1], presente: false },
+        { ...antes[2], presente: true },
+        { ...antes[3], papeis: ['SECRETARIO'] },
+        nova,
+      ],
+      conteudo,
+    );
+    expect(participante_reuniao.update).toHaveBeenCalledTimes(1);
+    expect(participante_reuniao.update).toHaveBeenCalledWith({
+      where: { id: antes[3].id, ...vinculo },
+      data: { presente: true, papeis: ['SECRETARIO'] },
+    });
+    expect(participante_reuniao.updateMany).toHaveBeenCalledTimes(2);
+    for (const presente of [true, false]) {
+      expect(participante_reuniao.updateMany).toHaveBeenCalledWith({
+        where: { ...vinculo, pessoa_id: { in: [presente ? 'presente' : 'ausente'] } },
+        data: { presente },
+      });
+    }
+    expect(participante_reuniao.createMany).toHaveBeenCalledWith({
+      data: [{ ...vinculo, ...nova, retrato: { nome: 'Ana' } }],
+    });
   });
 });

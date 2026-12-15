@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { configuracaoOrgao, regrasSociedade, votoNaSociedade } from '../orgaos/sociedades-regras';
@@ -98,6 +99,12 @@ export async function resolverComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, d
     return quorumDaAta(dados, conteudo.efetivos);
   }
 
+  const contagens = await apurarComparecimento(tx, r, orgao, dados, ids);
+  conteudo.efetivos = { ...conteudo.efetivos, ...contagens };
+  return quorumDaAta(dados, conteudo.efetivos);
+}
+
+async function apurarComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, dados: ReuniaoInput, ids: string[]) {
   const data = new Date(dados.data + 'T00:00:00Z');
   const regra = dados.modelo_reuniao?.configuracao;
   const referencia = regra?.referencia ?? (orgao.tipo === 'ASSEMBLEIA_GERAL' ? 'Membros comungantes' : 'Integrantes do órgão/unidade');
@@ -124,7 +131,7 @@ export async function resolverComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, d
       }
     }
   }
-  const contagens = contarComparecentes(registro.listas, habilitados, pastores, regentes, membrosLocais);
+  const contagens = contarComparecentes({ geral: ids }, habilitados, pastores, regentes, membrosLocais);
   if (r.instalacao_formal) {
     const mesa = await mesaVigente(tx, r);
     if (!Array.isArray(mesa?.votantes_confirmados)) throw new BadRequestException('Confira os votantes da mesa antes de apurar a presença automaticamente.');
@@ -133,6 +140,50 @@ export async function resolverComparecimento(tx: Tx, r: Reuniao, orgao: Orgao, d
     contagens.habilitados_presentes = ids.filter(id => votantes.has(id) && presentesNaSessao.has(id)).length;
     contagens.universo = dados.universo_informado;
   }
-  conteudo.efetivos = { ...conteudo.efetivos, ...contagens };
-  return quorumDaAta(dados, conteudo.efetivos);
+  return contagens;
+}
+
+export async function apurarQuorumReuniao(tx: Tx, r: Reuniao, orgao: Orgao, dados: ReuniaoInput) {
+  const ids = dados.participantes.filter((p) => p.presente).map((p) => p.pessoa_id);
+  const contagens = await apurarComparecimento(tx, r, orgao, dados, ids);
+  return {
+    presentes: contagens.presentes,
+    habilitados_presentes: contagens.habilitados_presentes,
+    universo: contagens.universo,
+    quorum: quorumDaAta(dados, contagens),
+  };
+}
+
+export async function sincronizarParticipantesAta(
+  tx: Tx,
+  origem: Reuniao & { participantes: { id: string; pessoa_id: string; presente: boolean; papeis: string[] }[] },
+  participantes: ReuniaoInput['participantes'],
+  conteudo: VersaoInput['conteudo'],
+) {
+  const vinculo = { reuniao_id: origem.id, igreja_id: origem.igreja_id, contexto_id: origem.contexto_id };
+  const registrados = new Map(origem.participantes.map((p) => [p.pessoa_id, p]));
+  const novos: Prisma.participante_reuniaoCreateManyInput[] = [];
+  const inclusoes: string[] = [],
+    ausencias: string[] = [];
+  for (const { pessoa_id, papeis, presente } of participantes) {
+    const registro = registrados.get(pessoa_id);
+    if (!registro) {
+      // resolverComparecimento atualizou os nomes com o cadastro da igreja nesta transação.
+      const nome = conteudo.comparecimento?.nomes?.[pessoa_id];
+      if (!nome) throw new BadRequestException('Confira a identificação dos comparecentes da ata.');
+      novos.push({ ...vinculo, pessoa_id, presente, papeis, retrato: { nome } });
+    } else if (!isDeepStrictEqual(registro.papeis, papeis)) {
+      await tx.participante_reuniao.update({ where: { id: registro.id, ...vinculo }, data: { presente, papeis } });
+    } else if (registro.presente !== presente) {
+      (presente ? inclusoes : ausencias).push(pessoa_id);
+    }
+  }
+  for (const [presente, ids] of [
+    [true, inclusoes],
+    [false, ausencias],
+  ] as const) {
+    if (ids.length)
+      await tx.participante_reuniao.updateMany({ where: { ...vinculo, pessoa_id: { in: ids } }, data: { presente } });
+  }
+  if (novos.length) await tx.participante_reuniao.createMany({ data: novos });
 }

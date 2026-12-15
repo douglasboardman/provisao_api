@@ -96,6 +96,7 @@ const dadosReuniao = z.strictObject({
   formato: z.enum(['Presencial','Virtual','Híbrida']).optional(), carater: z.enum(['Regular','Urgente']).optional(),
   convocacao: z.enum(['Primeira','Segunda']).optional(), primeira_reuniao_id: z.uuid().nullable().optional(),
   total_presentes: z.number().int().nonnegative().nullable().optional(), local_efetivo: z.string().max(255).optional(),
+  quorum_automatico: z.boolean().optional(),
   restrito: z.boolean(), modalidade: modalidadeReuniaoSchema, data: dia,
   situacao: z.enum(['AGENDADA', 'EM_ANDAMENTO', 'ENCERRADA', 'ADIADA', 'CANCELADA','NAO_INSTALADA']).optional(),
   horario_previsto: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
@@ -115,6 +116,22 @@ function conferirReuniao(v: Pick<z.infer<typeof dadosReuniao>, 'quorum_minimo' |
   if (v.inicio && v.fim && new Date(v.fim) < new Date(v.inicio)) ctx.addIssue({ code: 'custom', message: 'Horários inválidos.' });
 }
 export const reuniaoDadosSchema = dadosReuniao.superRefine(conferirReuniao);
+export const previaQuorumSchema = dadosReuniao
+  .pick({
+    data: true,
+    modelo_reuniao_id: true,
+    convocacao: true,
+    primeira_reuniao_id: true,
+    formato: true,
+    carater: true,
+    horario_previsto: true,
+    situacao: true,
+    quorum_minimo: true,
+  })
+  .extend({
+    ...revisao,
+    presentes: z.array(z.uuid()).max(1000),
+  });
 export const limparItemPauta = (descricao: string) => descricao.replace(/[\p{P}\s]+$/gu, '').trim();
 const textoItemPauta = z.string().trim().max(20000).transform(limparItemPauta).pipe(z.string().min(1, 'Descreva o item de pauta.'));
 const itensPauta = z.array(z.strictObject({

@@ -1,4 +1,4 @@
-import { comporMesaAta } from './mesa-da-ata';
+import { comporMesaAta, listaCompletaAta } from './mesa-da-ata';
 import { cabeNaFaixa, configuracaoOrgao, regrasSociedade } from '../orgaos/sociedades-regras';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
 import { mesaVigente } from './mesa-assembleia';
@@ -213,7 +213,11 @@ export class AtuacaoModeloService {
       where: { igreja_id: c.igreja_id, contexto_id: c.id, reuniao_id: entrada.reuniao_id, presente: true },
       select: { pessoa_id: true, papeis: true },
     }) : [];
-    const participantes = comporMesaAta(registrados.map(p => ({ ...p, presente: true })), entrada.conteudo.mesa_ata,
+    const lista = documento?.ata && listaCompletaAta(entrada.conteudo);
+    const confirmados = lista ? registrados.filter((p) => lista.has(p.pessoa_id)) : registrados;
+    const participantes = comporMesaAta(
+      confirmados.map((p) => ({ ...p, presente: true })),
+      entrada.conteudo.mesa_ata,
       id => ({ pessoa_id: id, presente: true, papeis: [] }));
     const exigeInstitucional = documento?.termoDeLivro || [...autorizados, ...(config?.cargos_obrigatorios ?? [])].some(id => !mesa.some(papel => papel.id === id));
     const pessoas = [...new Set([...signatarios, ...participantes].map(p => p.pessoa_id))];
