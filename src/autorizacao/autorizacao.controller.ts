@@ -42,6 +42,11 @@ export class AutorizacaoController {
     return this.modelos.salvar(req.user, body);
   }
 
+  @Patch('modelos-atuacao/:id')
+  editarModeloAtuacao(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.modelos.editar(req.user, id, body);
+  }
+
   @Patch('modelos-atuacao/:id/dashboard')
   alterarDashboard(@Request() req, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
     return this.modelos.alterarDashboard(req.user, id, body);

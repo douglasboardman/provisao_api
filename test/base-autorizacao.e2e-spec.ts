@@ -349,4 +349,81 @@ integration('Base de autorização por conta e por igreja', () => {
       motivo_encerramento: 'Término registrado em ata de ensaio' } });
     expect((await me(conta)).servicos_propostos).toContainEqual(expect.objectContaining({ acao: 'FAMILIAS_CONSULTAR', permite: false }));
   });
+
+  it.each(['ofício', 'cargo'])('edita um perfil por %s na própria igreja sem conceder automaticamente novas permissões', async tipo => {
+    const pessoa_id = await criarPessoa();
+    const conta = await criarConta('COMUM', igreja, pessoa_id);
+    await db.usuarios.update({ where: { id: conta }, data: { conta_atuacao: true } });
+    const porCargo = tipo === 'cargo';
+    const oficial = await db.oficial.create({ data: { igreja_id: igreja, pessoa_id,
+      tipo: porCargo ? 'PRESBITERO_REGENTE' : 'PRESBITERO_DOCENTE' } });
+    await db.evento_oficial.create({ data: { igreja_id: igreja, oficial_id: oficial.id, tipo: 'ORDENACAO', data_efeito: antes,
+      ordem: 1, autoridade: 'Concílio', evidencia: fundamento } });
+
+    type Requisito = { tipo: 'oficio'; oficio: string } | { tipo: 'cargo'; id: string };
+    let exigido: Requisito = { tipo: 'oficio', oficio: 'PRESBITERO_DOCENTE' };
+    let alternativo: Requisito = { tipo: 'oficio', oficio: 'PRESBITERO_REGENTE' };
+    if (porCargo) {
+      const conselho = { igreja_id: igreja, orgao: { tipo: 'CONSELHO' as const } };
+      const primeiro = await db.cargo_orgao.findFirstOrThrow({
+        where: { ...conselho, codigo: { in: ['PRIMEIRO_SECRETARIO', 'SECRETARIO'] } },
+      });
+      const segundo = await db.cargo_orgao.findFirstOrThrow({ where: { ...conselho, codigo: 'SEGUNDO_SECRETARIO' } });
+      const termino = new Date(`${new Date().getUTCFullYear() + 1}-12-31`);
+      await db.eventos_membresia.create({ data: { igreja_id: igreja, pessoa_id, data_evento: antes,
+        tipo_evento: 'ADMISSAO', rol: 'COMUNGANTES', motivacao_evento: 'PROFISSAO_DE_FE' } });
+      await db.mandato_oficial.create({ data: { igreja_id: igreja, oficial_id: oficial.id, data_eleicao: antes, data_posse: antes,
+        termino_previsto: termino, autoridade: 'Assembleia', evidencia: fundamento, avaliacao_eleicao: {} } });
+      await db.ocupacao_cargo.create({ data: { igreja_id: igreja, pessoa_id, cargo_id: segundo.id, orgao_id: segundo.orgao_id,
+        inicio: antes, termino_previsto: termino } });
+      exigido = { tipo: 'cargo', id: segundo.id };
+      alternativo = { tipo: 'cargo', id: primeiro.id };
+    } else {
+      await db.vinculo_pastoral.create({ data: { igreja_id: igreja, oficial_id: oficial.id, modalidade: 'Pastor', concilio: 'Concílio',
+        ato: 'Posse', evidencia: fundamento, data_inicio: antes, exercicio_institucional: true } });
+    }
+
+    const modelos = '/autorizacao/modelos-atuacao';
+    const diacono = { tipo: 'oficio', oficio: 'DIACONO' };
+    const entrada = { nome: `Perfil para edição por ${tipo}`, dashboard: 'padrao', requisitos: [alternativo, exigido],
+      acoes: ['FAMILIAS_CONSULTAR', 'PESSOAS_CONSULTAR'] };
+    const { body: { id } } = await http(admin, 'post', modelos).send(entrada).expect(201);
+    const rota = `${modelos}/${id}`;
+    const perfil = async () => (await http(admin, 'get', modelos).expect(200)).body.modelos.find(m => m.id === id);
+    const previa = async () => (await http(admin, 'post', `${rota}/concessoes/previa`).send({ usuario_id: conta }).expect(201)).body.previa;
+    const { body: concessao } = await http(admin, 'post', `${rota}/concessoes`).send({ usuario_id: conta, previa: await previa() }).expect(201);
+    await conceder(conta, 'AUDITORIA_CONSULTAR').expect(201);
+    await http(conta, 'get', '/pessoas').expect(200);
+
+    const { edicao } = await perfil();
+    expect(edicao.requisitos.map(r => r.requisito)).toEqual(entrada.requisitos);
+    const mudancas = { ...entrada, revisao: edicao.revisao, nome: `Perfil revisado por ${tipo}`, dashboard: 'pastoral',
+      requisitos: [exigido, diacono], acoes: ['FAMILIAS_CONSULTAR', 'PESSOAS_CADASTRAR'] };
+    await http(auditor, 'patch', rota).send(mudancas).expect(403);
+    await http(outroAdmin, 'patch', rota).send(mudancas).expect(404);
+    await http(admin, 'patch', rota).send(mudancas).expect(200, { id, nome: mudancas.nome });
+    await http(admin, 'patch', rota).send({ ...mudancas, nome: 'Edição desatualizada' }).expect(409);
+    const atualizado = await perfil();
+    expect(atualizado).toMatchObject({ nome: mudancas.nome, dashboard: mudancas.dashboard });
+    expect(atualizado.edicao.requisitos.map(r => r.requisito)).toEqual(mudancas.requisitos);
+    await http(conta, 'get', '/pessoas').expect(403);
+    expect((await me(conta)).servicos_propostos).toEqual(expect.arrayContaining([
+      expect.objectContaining({ acao: 'FAMILIAS_CONSULTAR', permite: true }),
+      expect.objectContaining({ acao: 'PESSOAS_CADASTRAR', permite: false }),
+      expect.objectContaining({ acao: 'AUDITORIA_CONSULTAR', permite: true }),
+    ]));
+
+    await http(admin, 'patch', rota).send({ ...mudancas, revisao: atualizado.edicao.revisao, requisitos: [diacono] }).expect(200);
+    expect(await db.concessao_modelo_atuacao.findUniqueOrThrow({ where: { id: concessao.id } }))
+      .toMatchObject({ revogado_em: expect.any(Date) });
+    expect(await db.evento_autorizacao.findMany({ where: { recurso_id: id, acao: 'EDITAR_MODELO_ATUACAO' } })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ operador_id: admin, dados: expect.objectContaining({ concessoes_revogadas: [concessao.id] }) }),
+    ]));
+    const semRequisito = await perfil();
+    await http(admin, 'patch', rota).send({ ...mudancas, revisao: semRequisito.edicao.revisao }).expect(200);
+    expect((await me(conta)).servicos_propostos).toContainEqual(expect.objectContaining({ acao: 'FAMILIAS_CONSULTAR', permite: false }));
+    const novaPrevia = await previa();
+    await http(admin, 'post', `${rota}/concessoes`).send({ usuario_id: conta, previa: novaPrevia }).expect(201);
+    expect((await me(conta)).servicos_propostos).toContainEqual(expect.objectContaining({ acao: 'PESSOAS_CADASTRAR', permite: true }));
+  });
 });

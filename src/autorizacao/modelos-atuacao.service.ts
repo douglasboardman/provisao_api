@@ -6,7 +6,7 @@ import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
 import { PrismaService } from '../prisma/prisma.service';
 import { areasServico, codigosServico, rotulosServico } from './catalogo-servicos';
 import { Ator, camposConta, compativel, Conta, contaDaSessao, fundamento, servicos, Tx } from './politica';
-import { calendarioPerfis, concessoesVigentes, qualificarPerfil } from './validade-modelo';
+import { calendarioPerfis, concessoesVigentes, qualificarPerfil, RequisitoModelo } from './validade-modelo';
 
 const cargosElegiveis = { ativo: true, orgao: { ativo: true, tipo: { in: ['CONSELHO', 'JUNTA'] } } } satisfies Prisma.cargo_orgaoWhereInput;
 const oficioNome: Record<oficio_tipo, string> = {
@@ -27,11 +27,17 @@ const modeloBase = z.strictObject({
     new Set(acoes).size === acoes.length && acoes.every(acao => acoesPermitidas.includes(acao))),
   fundamento: fundamento.optional(),
 });
+const requisitosSchema = z.array(requisitoSchema).min(1).refine(requisitos =>
+  new Set(requisitos.map(r => r.tipo === 'cargo' ? r.id : r.oficio)).size === requisitos.length);
 const modeloSchema = z.union([
-  modeloBase.extend({ requisitos: z.array(requisitoSchema).min(1).refine(requisitos =>
-    new Set(requisitos.map(r => r.tipo === 'cargo' ? r.id : r.oficio)).size === requisitos.length) }),
+  modeloBase.extend({ requisitos: requisitosSchema }),
   modeloBase.extend({ requisito: requisitoSchema }).transform(({ requisito, ...base }) => ({ ...base, requisitos: [requisito] })),
 ]);
+const edicaoSchema = modeloBase.extend({
+  dashboard: dashboardSchema.shape.dashboard,
+  requisitos: requisitosSchema,
+  revisao: z.string().regex(/^[a-f0-9]{64}$/),
+});
 const previaSchema = z.strictObject({ usuario_id: z.uuid() });
 const confirmarSchema = previaSchema.extend({ previa: z.string().regex(/^[a-f0-9]{64}$/), fundamento: fundamento.optional() });
 const revogarSchema = z.strictObject({ fundamento: fundamento.optional() });
@@ -43,6 +49,18 @@ const incluirRequisitos = {
 
 function rotuloRequisito({ cargo, oficio }: { cargo: { nome: string; orgao: { nome: string } } | null; oficio: oficio_tipo | null }) {
   return cargo ? `${cargo.nome} · ${cargo.orgao.nome}` : oficioNome[oficio!];
+}
+
+function requisitosDoModelo(modelo: RequisitoModelo & { requisitos_adicionais: RequisitoModelo[] }) {
+  return [modelo, ...modelo.requisitos_adicionais].map(({ cargo_id, oficio }) => ({ cargo_id, oficio }));
+}
+
+function requisitoPersistido(requisito: z.infer<typeof requisitoSchema>): RequisitoModelo {
+  return requisito.tipo === 'cargo' ? { cargo_id: requisito.id, oficio: null } : { cargo_id: null, oficio: requisito.oficio };
+}
+
+function configuracaoPerfil(modelo: Prisma.modelo_atribuicoesGetPayload<{ include: typeof incluirRequisitos }>) {
+  return { nome: modelo.nome, dashboard: modelo.dashboard, acoes: [...modelo.acoes].sort(), requisitos: requisitosDoModelo(modelo) };
 }
 
 function validar<T>(schema: z.ZodType<T>, body: unknown, mensagem = 'Confira os dados informados.'): T {
@@ -76,18 +94,29 @@ export class ModelosAtuacaoService {
       pessoa_id: destino?.pessoa_id, destinatario_id: destino?.usuario_id } });
   }
 
+  private async validarCargos(tx: Tx, igreja_id: string, cargos: string[]) {
+    if (cargos.length && await tx.cargo_orgao.count({ where: { id: { in: cargos }, igreja_id, ...cargosElegiveis } }) !== cargos.length)
+      throw new NotFoundException('Cargo indisponível para esta igreja.');
+  }
+
   listar(ator: Ator) {
     return this.db.$transaction(async tx => {
       const { dia } = await calendarioPerfis(tx, ator.igreja_id, new Date());
       const operador = await this.operador(tx, ator, dia);
       const modelos = await tx.modelo_atribuicoes.findMany({ where: { igreja_id: operador.igreja_id },
         include: incluirRequisitos, orderBy: { nome_normalizado: 'asc' } });
-      return { pode_criar: operador.perfil === 'ADMINISTRADOR', modelos: modelos.map(m => ({
+      const administrar = operador.perfil === 'ADMINISTRADOR';
+      return { pode_criar: administrar, modelos: modelos.map(m => ({
         id: m.id, nome: m.nome, dashboard: m.dashboard, requisito: rotuloRequisito(m),
         requisitos: [m, ...m.requisitos_adicionais].map(rotuloRequisito),
         acoes: m.acoes.map(acao => ({ acao, rotulo: rotulosServico[acao] })),
+        ...(administrar && { edicao: {
+          revisao: hashAto(configuracaoPerfil(m)),
+          requisitos: [m, ...m.requisitos_adicionais].map(r => ({ nome: rotuloRequisito(r), requisito: r.cargo_id
+            ? { tipo: 'cargo', id: r.cargo_id } : { tipo: 'oficio', oficio: r.oficio! } })),
+        } }),
       })) };
-    });
+    }, { isolationLevel: 'RepeatableRead' });
   }
 
   opcoes(ator: Ator) {
@@ -108,11 +137,8 @@ export class ModelosAtuacaoService {
     return transacaoSerializavel(this.db, async tx => {
       const operador = await this.operador(tx, ator, '', true);
       const igreja_id = operador.igreja_id;
-      const requisitos = v.requisitos.map(r => r.tipo === 'cargo'
-        ? { cargo_id: r.id, oficio: null } : { cargo_id: null, oficio: r.oficio });
-      const cargos = v.requisitos.flatMap(r => r.tipo === 'cargo' ? [r.id] : []);
-      if (cargos.length && await tx.cargo_orgao.count({ where: { id: { in: cargos }, igreja_id, ...cargosElegiveis } }) !== cargos.length)
-        throw new NotFoundException('Cargo indisponível para esta igreja.');
+      const requisitos = v.requisitos.map(requisitoPersistido);
+      await this.validarCargos(tx, igreja_id, requisitos.flatMap(r => r.cargo_id ? [r.cargo_id] : []));
       const [primeiro, ...adicionais] = requisitos;
       const modelo = await tx.modelo_atribuicoes.create({ data: { igreja_id, nome: v.nome, dashboard: v.dashboard,
         nome_normalizado: v.nome.toLocaleLowerCase('pt-BR'), acoes: [...v.acoes].sort(), ...primeiro,
@@ -129,6 +155,79 @@ export class ModelosAtuacaoService {
         throw new ConflictException('Já existe um perfil de acesso com esse nome nesta igreja.');
       throw erro;
     });
+  }
+
+  editar(ator: Ator, id: string, body: unknown) {
+    const v = validar(edicaoSchema, body, 'Confira o nome, as atribuições e as permissões do perfil.');
+    return transacaoSerializavel(this.db, async tx => {
+      const operador = await this.operador(tx, ator, '', true);
+      const igreja_id = operador.igreja_id;
+      const anterior = configuracaoPerfil(await this.buscar(tx, igreja_id, id));
+      const requisitos = v.requisitos.map(requisitoPersistido);
+      const atual = { nome: v.nome, dashboard: v.dashboard, acoes: [...v.acoes].sort(), requisitos };
+      const revisao = hashAto(anterior);
+      if (hashAto(atual) === revisao) return { id, nome: atual.nome };
+      if (v.revisao !== revisao) throw new ConflictException('O perfil mudou desde a abertura do formulário. Reabra a edição e confira os dados.');
+
+      const chave = (r: RequisitoModelo) => r.cargo_id ?? r.oficio;
+      const existentes = new Set(anterior.requisitos.map(chave));
+      const mantidos = new Set(requisitos.map(chave));
+      await this.validarCargos(tx, igreja_id, requisitos.flatMap(r => r.cargo_id && !existentes.has(r.cargo_id) ? [r.cargo_id] : []));
+
+      const [primeiro, ...adicionais] = requisitos;
+      const requisitosMudaram = hashAto({ requisitos: anterior.requisitos }) !== hashAto({ requisitos });
+      if (requisitosMudaram) await tx.requisito_adicional_modelo_atuacao.deleteMany({ where: { igreja_id, modelo_id: id } });
+      const modelo = await tx.modelo_atribuicoes.update({
+        where: { id_igreja_id: { id, igreja_id } },
+        data: { nome: atual.nome, nome_normalizado: atual.nome.toLocaleLowerCase('pt-BR'), dashboard: atual.dashboard,
+          acoes: atual.acoes, ...primeiro,
+          ...(requisitosMudaram && adicionais.length > 0 && { requisitos_adicionais: { createMany: {
+            data: adicionais.map((r, indice) => ({ ...r, ordem: indice + 1 })),
+          } } }),
+        },
+        select: { id: true, nome: true },
+      });
+
+      const agora = new Date();
+      const removidos = anterior.requisitos.filter(r => !mantidos.has(chave(r)));
+      const revogadas = removidos.length ? await this.revogarConcessoesDosRequisitos(tx, igreja_id, id, removidos, agora) : [];
+      const acoesMantidas = new Set<string>(atual.acoes);
+      const acoesRemovidas = anterior.acoes.filter(acao => !acoesMantidas.has(acao));
+      if (revogadas.length || acoesRemovidas.length) await tx.atribuicao_servico.updateMany({
+        where: { igreja_id, revogado_em: null, concessao_modelo: { modelo_id: id }, AND: [
+          { OR: [{ fim: null }, { fim: { gt: agora } }] },
+          { OR: [{ concessao_modelo_id: { in: revogadas } }, { acao: { in: acoesRemovidas } }] },
+        ] }, data: { revogado_em: agora },
+      });
+      await this.auditar(tx, operador, 'EDITAR_MODELO_ATUACAO', id, v.fundamento ?? 'Edição de perfil de acesso.', {
+        anterior, atual, concessoes_revogadas: revogadas,
+      });
+      return modelo;
+    }).catch(erro => {
+      if (erro instanceof Prisma.PrismaClientKnownRequestError && erro.code === 'P2002')
+        throw new ConflictException('Já existe um perfil de acesso com esse nome nesta igreja.');
+      throw erro;
+    });
+  }
+
+  private async revogarConcessoesDosRequisitos(tx: Tx, igreja: string, modelo: string, requisitos: RequisitoModelo[], agora: Date) {
+    const cargos = requisitos.flatMap(r => r.cargo_id ? [r.cargo_id] : []);
+    const oficios = requisitos.flatMap(r => r.oficio ? [r.oficio] : []);
+    // A concessão guarda o ID da ocupação, do mandato ou do vínculo que a fundamentou.
+    const registros = await tx.$queryRaw<{ id: string }[]>`
+      UPDATE concessao_modelo_atuacao c SET revogado_em = ${agora}
+      WHERE c.igreja_id = ${igreja} AND c.modelo_id = ${modelo} AND c.revogado_em IS NULL
+        AND (c.fim IS NULL OR c.fim > ${agora}) AND (
+          EXISTS (SELECT 1 FROM ocupacao_cargo oc WHERE oc.id = c.qualificacao_id AND oc.igreja_id = c.igreja_id
+            AND oc.cargo_id = ANY(${cargos}::text[]))
+          OR EXISTS (SELECT 1 FROM mandato_oficial m JOIN oficial o ON o.id = m.oficial_id
+            WHERE m.id = c.qualificacao_id AND m.igreja_id = c.igreja_id AND o.tipo::text = ANY(${oficios}::text[]))
+          OR (${oficios.includes('PRESBITERO_DOCENTE')} AND EXISTS (SELECT 1 FROM vinculo_pastoral v
+            WHERE v.id = c.qualificacao_id AND v.igreja_id = c.igreja_id))
+        )
+      RETURNING c.id
+    `;
+    return registros.map(r => r.id);
   }
 
   alterarDashboard(ator: Ator, id: string, body: unknown) {
@@ -189,6 +288,7 @@ export class ModelosAtuacaoService {
       const operador = await this.operador(tx, ator, dia);
       const igreja_id = operador.igreja_id;
       if (confirmacao) await tx.$queryRaw`SELECT id FROM usuarios WHERE igreja_id=${igreja_id} AND id=${usuario_id} FOR UPDATE`;
+      if (confirmacao) await tx.$queryRaw`SELECT id FROM modelo_atribuicoes WHERE igreja_id=${igreja_id} AND id=${modelo_id} FOR SHARE`;
       const modelo = await this.buscar(tx, igreja_id, modelo_id);
       const alvo = await tx.usuarios.findFirst({ where: { id: usuario_id, igreja_id }, select: camposConta });
       if (!alvo) throw new NotFoundException('Conta indisponível.');
