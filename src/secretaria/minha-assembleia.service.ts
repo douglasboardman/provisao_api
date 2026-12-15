@@ -21,6 +21,7 @@ import { quorumDoModelo } from './regras-modelo-reuniao';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao } from './pendencias-tramitacao';
 import { conferirCargaDeImagem } from './imagens-documentais';
 import { conferenciaDocumental, exigirConferencia } from './impressao-documental';
+import { signatariosOrdenados } from './ordem-signatarios';
 import { exigirEscritaDocumental } from './operacao-documental';
 import { RascunhosService, igrejaSelect } from './rascunhos.service';
 import { identificacaoDocumento, numerarAta } from './numeracao-ata-livro';
@@ -203,16 +204,14 @@ export class MinhaAssembleiaService {
             const retrato = p.retrato as { nome: string; cargos?: { nome: string }[]; cargo?: { nome: string } | null };
             return [p.pessoa_id, { nome: retrato.nome, cargos: (retrato.cargos ?? (retrato.cargo ? [retrato.cargo] : [])).map(c => c.nome) }];
           })),
-          signatarios: ata.arrolados
-            .filter((p) => p.assina)
-            .map((p) => {
-              const retrato = p.retrato as { cargos?: { nome: string }[]; cargo?: { nome: string } | null };
-              return {
-                pessoa_id: p.pessoa_id,
-                assina: true,
-                cargos: retrato.cargos?.map((c) => c.nome) ?? (retrato.cargo ? [retrato.cargo.nome] : []),
-              };
-            }),
+          signatarios: signatariosOrdenados(ata.arrolados, conteudo, r.participantes).map((p) => {
+            const retrato = p.retrato as { cargos?: { nome: string }[]; cargo?: { nome: string } | null };
+            return {
+              pessoa_id: p.pessoa_id,
+              assina: true,
+              cargos: retrato.cargos?.map((c) => c.nome) ?? (retrato.cargo ? [retrato.cargo.nome] : []),
+            };
+          }),
           descritores: previa?.descritores ?? descreverCampos(config, conteudo, ata.motivador_id, { tipo: 'consulta' }),
           valores: conteudo.valores,
           definicoes: config.definicoes,
@@ -530,8 +529,16 @@ export class MinhaAssembleiaService {
     const igreja = await tx.igreja.findUniqueOrThrow({ where: { id: g.igreja_id }, select: igrejaSelect });
     const contexto = g.versao.reuniao!.contexto.orgao;
     const arrolados = conteudo.arrolados.map(p => ({ ...p, retrato: retratos.get(p.pessoa_id)! }));
-    const fonte = await this.rascunhos.fonteMatriz(tx, doc, { ...ata, conteudo }, igreja, arrolados,
-      identificacaoDocumento(doc), contexto.nome, ata.livro ? { livro: ata.livro, natureza: 'ATA_ORIGINAL' } : null);
+    const fonte = await this.rascunhos.fonteMatriz(
+      tx,
+      doc,
+      { ...ata, conteudo, participantes: s.r.participantes },
+      igreja,
+      arrolados,
+      identificacaoDocumento(doc),
+      contexto.nome,
+      ata.livro ? { livro: ata.livro, natureza: 'ATA_ORIGINAL' } : null,
+    );
     return { fonte, conferencia: conferenciaDocumental(fonte.fonte, fonte.impressao.sha256, ata.anexos) };
   }
 

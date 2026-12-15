@@ -6,8 +6,13 @@ export async function retratosArrolados(tx: Tx, igreja_id: string, orgao: string
   const pessoas = arrolados.length ? await tx.pessoas.findMany({ where: { igreja_id, id: { in: arrolados.map(p => p.pessoa_id) } },
     select: { id: true, nome_completo: true, email: true } }) : [];
   const ids = [...new Set(arrolados.flatMap(dto.cargosDoArrolado))];
-  const cargos = orgao && ids.length ? await tx.cargo_orgao.findMany({ where: { igreja_id, orgao_id: orgao, ...(exigirAtivos && { ativo: true }), id: { in: ids } },
-    select: { id: true, nome: true, codigo: true } }) : [];
+  const cargos =
+    orgao && ids.length
+      ? await tx.cargo_orgao.findMany({
+          where: { igreja_id, orgao_id: orgao, ...(exigirAtivos && { ativo: true }), id: { in: ids } },
+          select: { id: true, nome: true, codigo: true, funcao: true },
+        })
+      : [];
   const porPessoa = new Map(pessoas.map(p => [p.id, p]));
   const porCargo = new Map(cargos.map(c => [c.id, c]));
   if (ids.length !== porCargo.size) throw new BadRequestException('Cargo não existe neste contexto.');

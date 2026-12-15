@@ -12,6 +12,7 @@ export function impressaoDocumental(entrada: FonteRenderizacao, anexos: Anexo[])
   const fonte = aplicarMargensDoLivro(entrada);
   const regra = 1 as const;
   const pagina = fonte.conteudo.composicao;
+  const posicoes = new Map(fonte.ordem_signatarios?.map((id, i) => [id, i]));
   const { html, notas } = comporImpressao({ ...fonte, finalidade: 'MATRIZ_APROVADA' });
   const sha256 = hashAto({
     regra, html,
@@ -21,9 +22,16 @@ export function impressaoDocumental(entrada: FonteRenderizacao, anexos: Anexo[])
     livro: fonte.livro,
     rodapeInstitucional: !pagina && !fonte.livro && fonte.tipo === 'OUTRO' ? fonte.igreja : undefined,
     nomesSignatarios: fonte.signatarios,
-    signatarios: fonte.conteudo.arrolados.filter(p => p.assina).map(p => ({
-      pessoa: p.pessoa_id, obrigatorio: p.obrigatorio, papeis: [...p.papeis].sort(),
-    })).sort((a,b) => a.pessoa.localeCompare(b.pessoa)),
+    signatarios: fonte.conteudo.arrolados
+      .filter((p) => p.assina)
+      .map((p) => ({
+        pessoa: p.pessoa_id,
+        obrigatorio: p.obrigatorio,
+        papeis: [...p.papeis].sort(),
+      }))
+      .sort(
+        (a, b) => (posicoes.get(a.pessoa) ?? 0) - (posicoes.get(b.pessoa) ?? 0) || a.pessoa.localeCompare(b.pessoa),
+      ),
     anexos: anexos.map(({ arquivo_id, nome, arquivo }) => ({
       arquivo_id, nome, sha256: arquivo.sha256, tamanho: arquivo.tamanho,
     })).sort((a, b) => a.arquivo_id.localeCompare(b.arquivo_id)),
@@ -32,11 +40,19 @@ export function impressaoDocumental(entrada: FonteRenderizacao, anexos: Anexo[])
 }
 
 export function conferenciaDocumental(fonte: FonteRenderizacao, sha256: string, anexos: Anexo[]) {
-  return { sha256, partes: {
-    signatarios: hashAto({ nomes: fonte.signatarios }),
-    anexos: hashAto({ anexos: anexos.map(a => [a.arquivo_id, a.nome, a.arquivo.sha256]).sort(([a],[b]) => a.localeCompare(b)) }),
-    livro: hashAto({ livro: fonte.livro }),
-  } };
+  return {
+    sha256,
+    partes: {
+      signatarios: hashAto({
+        nomes: fonte.signatarios,
+        ...(fonte.ordem_signatarios && { ordem: fonte.ordem_signatarios }),
+      }),
+      anexos: hashAto({
+        anexos: anexos.map((a) => [a.arquivo_id, a.nome, a.arquivo.sha256]).sort(([a], [b]) => a.localeCompare(b)),
+      }),
+      livro: hashAto({ livro: fonte.livro }),
+    },
+  };
 }
 
 export function exigirConferencia(esperada: ReturnType<typeof conferenciaDocumental> | undefined, atual: ReturnType<typeof conferenciaDocumental>, orientacao = '') {

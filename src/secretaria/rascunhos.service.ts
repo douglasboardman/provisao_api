@@ -20,6 +20,7 @@ import { SecretariaCadastrosService } from './secretaria-cadastros.service';
 import { LivrosService, livrosDisponiveis } from './livros.service';
 import { ocorrencias } from './composicao-pagina';
 import { resolucoesParaMatriz } from './resolucoes';
+import { signatariosOrdenados, type ParticipantesDaMesa } from './ordem-signatarios';
 
 type Documento = Awaited<ReturnType<SecretariaBaseService['documento']>>;
 type Versao = Documento['versoes'][number];
@@ -28,6 +29,7 @@ type ArquivoFonte = { id: string; igreja_id: string; tamanho: number; sha256: st
 export type FonteTrabalho = { impressao?: ReturnType<typeof impressaoDocumental>; paginacao?: 'composicao-v2'; fonte: FonteRenderizacao; arquivos: ArquivoFonte[] };
 export type SignatarioRenderizacao = Pick<Versao['arrolados'][number], 'assina' | 'pessoa_id'> & { retrato: unknown };
 type VersaoFonte = Pick<Versao, 'assunto' | 'data_documento' | 'resolucoes'> & {
+  participantes?: ParticipantesDaMesa;
   conteudo: unknown; modelo: Pick<NonNullable<Versao['modelo']>, 'modelo_id' | 'configuracao'> | null;
   anexos: Pick<Versao['anexos'][number], 'arquivo_id' | 'arquivo' | 'nome'>[];
 };
@@ -68,7 +70,9 @@ export class RascunhosService {
     if (arquivos.length !== imagens.size || totalBytes > 4 * 1024 * 1024) {
       throw new BadRequestException('Vincule todas as imagens à versão. O total permitido é de 4 MB.');
     }
-    const signatarios = arrolados.filter(p => p.assina).sort((a, b) => a.pessoa_id.localeCompare(b.pessoa_id)).map(p => {
+    const ata = documento.tipo === 'ATA' && finalidade !== 'RECONSTRUCAO' ? conteudo : undefined;
+    const assinantes = signatariosOrdenados(arrolados, ata, versao.participantes);
+    const signatarios = assinantes.map((p) => {
       const retrato = p.retrato as { nome: string; titulo_institucional?: string; cargos?: { nome: string }[] };
       const cargo = [...new Set([retrato.titulo_institucional, ...(retrato.cargos ?? []).map(c => c.nome)].filter(Boolean))].join(', ');
       return cargo ? `${retrato.nome} — ${cargo}` : retrato.nome;
@@ -84,6 +88,7 @@ export class RascunhosService {
         ...(vinculo ? { livro: { numero: vinculo.livro.numero, serie: vinculo.livro.serie, perfil: vinculo.livro.perfil, natureza: vinculo.natureza } } : {}), tiposCampos: config.tipos_campos,
         data: versao.data_documento.toISOString().slice(0, 10), igreja: dadosIgreja,
         logo: await logoDocumental(url_logo), conteudo, signatarios, imagens: {},
+        ...(ata && { ordem_signatarios: assinantes.map((p) => p.pessoa_id) }),
         ...(resolucoes.length ? { resolucoes } : {}),
       },
     };

@@ -63,6 +63,12 @@ export function pendenciasConteudo(config: ConfiguracaoModelo, conteudo: VersaoI
   if (config.motivador === 'OBRIGATORIO' && !motivador) incluir('motivador', 'Motivador obrigatório.');
   if (config.resolucoes === 'OBRIGATORIO' && !totalResolucoes) incluir('resolucoes', 'Modelo exige ao menos uma resolução.');
   const obrigatorios = conteudo.arrolados.filter(p => p.assina && p.obrigatorio);
+  if (ata) {
+    const redator = conteudo.redator_ata;
+    if (!redator) incluir('redator-ata', 'Selecione o redator da ata.');
+    else if (!obrigatorios.some((p) => p.pessoa_id === redator.pessoa_id))
+      incluir('arrolados', 'Inclua o redator da ata como signatário obrigatório.');
+  }
   if (!obrigatorios.length) incluir('arrolados', 'Indique ao menos um signatário obrigatório.');
   if (!conteudo.arrolados.some(p => p.responsavel)) incluir('arrolados', 'Indique o responsável pelo documento.');
   for (const papel of config.papeis_obrigatorios) if (!obrigatorios.some(p => p.papeis.includes(papel))) incluir('arrolados', 'Signatário obrigatório para papel ' + papel + '.');
@@ -138,9 +144,7 @@ export function pendenciasMesa(dados: ReuniaoInput, participantes: { presente: b
   if (!dados.quorum_conferido || (dados.total_presentes ?? presentes.length) < dados.quorum_minimo) mensagens.push('Quórum da reunião deve ser conferido e atendido.');
   for (const papel of ['PRESIDENTE', 'SECRETARIO']) if (!presentes.some(p => p.papeis.includes(papel))) mensagens.push('Indique em Presença e mesa ' + (papel === 'PRESIDENTE' ? 'quem presidiu' : 'quem secretariou') + ' a reunião.');
   if (minuta && !dados.fim) mensagens.push('Informe o horário efetivo de encerramento da reunião.');
-  const pendencias = mensagens.map(mensagem => ({ destino: 'mesa', mensagem }));
-  if (minuta && !minuta.redator_ata) pendencias.push({ destino: 'redator-ata', mensagem: 'Selecione o redator da ata.' });
-  return pendencias;
+  return mensagens.map((mensagem) => ({ destino: 'mesa', mensagem }));
 }
 
 type Presenca = { presente: boolean; pessoa_id: string; papeis: string[]; retrato: unknown };

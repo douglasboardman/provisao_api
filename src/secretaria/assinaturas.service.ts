@@ -30,6 +30,7 @@ import {
   sha256,
 } from './expedicao-arquivos';
 import { revogarConvites } from './expedicao-estado';
+import { signatariosDaMatriz } from './ordem-signatarios';
 import { validar } from './secretaria.dto';
 import * as dto from './assinaturas.dto';
 import { contaDoConvite, normalizarEmail } from './conta-do-convite';
@@ -119,7 +120,7 @@ export class AssinaturasService {
             evidencia: e.conferencia.evidencia,
             sha256: e.conferencia.arquivo.sha256,
           },
-          signatarios: e.versao.arrolados.map((a) => {
+          signatarios: signatariosDaMatriz(e.versao).map((a) => {
             const c = e.convites.find((c) => c.arrolado_id === a.id);
             const assinatura = e.assinaturas.find((s) => s.arrolado_id === a.id);
             return {

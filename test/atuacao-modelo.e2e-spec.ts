@@ -1215,7 +1215,8 @@ integration('Atuação institucional por modelo', () => {
         await chamada(lider.usuario, 'post', rota + '/aprovar')
           .send({ conferencia: await conferirDecisao(lider.usuario, rota, ata ? 3 : 2, 'aprovar'), ...ato(ata ? 3 : 2), modalidade: 'ELETRONICA' })
           .expect(201);
-        return assinarEExpedir(lider.usuario, id, ata ? [signatarioComum, lider] : [lider], token);
+        // Os aceites podem chegar em ordem inversa à das linhas da ata.
+        return assinarEExpedir(lider.usuario, id, ata ? [lider, signatarioComum] : [lider], token);
       };
       const edital = (await documento(lider.usuario, editalModelo.versao_id, false).expect(201)).body.id;
       await expedir(edital, false);
@@ -1254,7 +1255,47 @@ integration('Atuação institucional por modelo', () => {
       signatarioComum = { pessoa: escrivao.pessoa, usuario: u.id };
       await chamada(u.id,'get','modelos?contexto='+junta.id).expect(200);
       await chamada(u.id,'get','reunioes/'+reuniao).expect(404);
-      await expedir(ata, true);
+      const rotaAta = 'documentos/' + ata;
+      const ordem = [escrivao.pessoa, lider.pessoa];
+      type AtaComOrdem = {
+        versoes: { ordem_signatarios: string[]; assunto: string; modelo_versao_id: string; conteudo: object }[];
+      };
+      const consultarAta = async (usuario: string) => {
+        const resposta = await chamada(usuario, 'get', rotaAta).expect(200);
+        return (resposta.body as AtaComOrdem).versoes[0];
+      };
+      const minuta = await consultarAta(u.id);
+      expect(minuta.ordem_signatarios).toEqual(ordem);
+      const versao = {
+        ...entrada(minuta.modelo_versao_id, evento),
+        assunto: minuta.assunto,
+        conteudo: minuta.conteudo,
+      };
+      const previa = (conteudo: object) =>
+        chamada(u.id, 'post', rotaAta + '/previa-fontes')
+          .send({ revisao: 1, versao: { ...versao, conteudo } })
+          .expect(201);
+      expect((await previa(minuta.conteudo)).body).toMatchObject({ ordem_signatarios: ordem });
+      expect((await previa({ ...minuta.conteudo, redator_ata: null })).body).toMatchObject({
+        destino_pendencia: 'redator-ata',
+      });
+      const facultativos = mesa.map((p) => ({ ...p, obrigatorio: p.pessoa_id !== escrivao.pessoa }));
+      expect((await previa({ ...minuta.conteudo, arrolados: facultativos })).body).toMatchObject({
+        destino_pendencia: 'arrolados',
+        pendencia_leitura: 'Inclua o redator da ata como signatário obrigatório.',
+      });
+      const expedida = await expedir(ata, true);
+      const texto = execFileSync('pdftotext', ['-layout', '-', '-'], {
+        input: expedida.final as Buffer,
+        encoding: 'utf8',
+      });
+      expect(texto.split('\f')[0]).toMatch(/Secretário da Junta[\s\S]*Presidente da Junta/);
+      expect(texto.split('\f')[1]).toMatch(/Secretário da Junta[\s\S]*Presidente da Junta/);
+      expect((await consultarAta(lider.usuario)).ordem_signatarios).toEqual(ordem);
+      const coleta = await chamada(lider.usuario, 'get', rotaAta + '/assinaturas').expect(200);
+      expect(coleta.body).toMatchObject([
+        { signatarios: [{ nome: 'Secretário da Junta' }, { nome: 'Presidente da Junta' }] },
+      ]);
       const ontem = new Date(Date.parse(dia) - 86400000);
       await db.mandato_oficial.update({ where: { id: escrivao.mandato }, data: { termino_previsto: ontem } });
       await documento(escrivao.usuario, ataModelo.versao_id, true).expect(404);

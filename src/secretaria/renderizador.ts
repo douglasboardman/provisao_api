@@ -19,6 +19,7 @@ export interface FonteRenderizacao {
   tipo: 'ATA' | 'OUTRO'; titulo: string; numero: string; data: string;
   igreja: { nome: string; cidade?: string | null; estado?: string | null; cnpj?: string | null; logradouro?: string | null; numero?: string | null; bairro?: string | null; cep?: string | null; complemento?: string | null };
   conteudo: Conteudo; signatarios: string[]; imagens: Record<string, string>;
+  ordem_signatarios?: string[];
   finalidade?: 'RASCUNHO' | 'MATRIZ_APROVADA' | 'RECONSTRUCAO';
   assinaturaSeparada?: boolean;
   assunto?: string;

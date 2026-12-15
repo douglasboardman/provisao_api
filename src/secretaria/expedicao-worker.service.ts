@@ -18,6 +18,7 @@ import { assinaturasDisponiveis } from './expedicao-estado';
 import { livrosDisponiveis, LivrosService } from './livros.service';
 import { gerarPdf, imprimirComprovante } from './renderizador';
 import type { FonteTrabalho } from './rascunhos.service';
+import { ordemCongelada, signatariosDaMatriz } from './ordem-signatarios';
 import { paginaTextoSchema, notasSemAtribuicao } from './composicao-pagina';
 import { SecretariaBaseService, json } from './secretaria-base.service';
 
@@ -75,7 +76,7 @@ export class ExpedicaoWorkerService {
     });
     const registro = new Map(e.assinaturas.map((a) => [a.arrolado_id, a.registrada_em]));
     // Mesma ordem de impressão da matriz, independente da sequência dos aceites.
-    const textos = [...e.versao.arrolados].sort((a, b) => a.pessoa_id.localeCompare(b.pessoa_id)).map((a) => {
+    const textos = signatariosDaMatriz(e.versao).map((a) => {
       const data = registro.get(a.id);
       return data ? `[Assinado digitalmente em ${fuso.format(data).replace(', ', ' ')}]` : null;
     });
@@ -119,10 +120,15 @@ export class ExpedicaoWorkerService {
         `Digitalização conferida por ${e.conferencia.operador_nome} em ${fuso.format(e.conferencia.conferida_em)} (${e.fuso_iana}).`,
         `SHA-256 da digitalização original: ${e.conferencia.arquivo.sha256}`,
       );
+    const ordem = ordemCongelada(e.versao.fonte_congelada);
+    const posicoes = new Map(ordem?.map((id, i) => [id, i]));
+    const assinaturas = ordem
+      ? [...e.assinaturas].sort((a, b) => posicoes.get(a.arrolado.pessoa_id)! - posicoes.get(b.arrolado.pessoa_id)!)
+      : e.assinaturas;
     const comprovante = await imprimirComprovante(
       eletronicamente ? 'Comprovante de assinaturas eletrônicas' : 'Comprovante de conferência física',
       dados,
-      e.assinaturas.map((a) => ({
+      assinaturas.map((a) => ({
         nome: nomeSignatario(a.arrolado),
         detalhe: eletronicamente
           ? `${fuso.format(a.registrada_em)} (${e.fuso_iana}) · ${a.registrada_em.toISOString()} · Consentimento via convite individual`

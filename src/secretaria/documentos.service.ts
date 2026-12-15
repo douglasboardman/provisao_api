@@ -20,6 +20,7 @@ import { ocorrencias, itensCampo } from './composicao-pagina';
 import { exigirEditorPagina } from './liberacao-editor';
 import { copiarOrigem, resolverOrigem, versoesElegiveis } from './encadeamento';
 import { mesaComRetratos } from './mesa-da-ata';
+import { ordemCongelada, signatariosOrdenados } from './ordem-signatarios';
 import { resolverComparecimento, sincronizarParticipantesAta } from './comparecimento-ata';
 import { prepararCampos } from './campos-documento';
 import { dadosConsolidadosAta, pendenciasConteudo, pendenciasMesa, pendenciasAssinaturasReuniao, type PendenciaTramitacao } from './pendencias-tramitacao';
@@ -260,9 +261,25 @@ export class DocumentosService {
         const { sha256, tamanho } = porArquivo.get(anexo.arquivo_id)!;
         return { ...anexo, arquivo: { sha256, tamanho } };
       });
-      return this.artefatos.fonteMatriz(tx, { igreja_id: a.igreja_id, tipo: m.tipo },
-        { modelo: m, assunto: v.assunto, conteudo: v.conteudo, data_documento: dataCivil(v.data_documento), anexos, resolucoes: [] },
-        igreja, arrolados, identificacao, c.orgao?.nome ?? c.nome, vinculo, resolucoesDaEntrada(v.resolucoes ?? [], arrolados));
+      return this.artefatos.fonteMatriz(
+        tx,
+        { igreja_id: a.igreja_id, tipo: m.tipo },
+        {
+          modelo: m,
+          assunto: v.assunto,
+          conteudo: v.conteudo,
+          participantes: reuniao?.participantes,
+          data_documento: dataCivil(v.data_documento),
+          anexos,
+          resolucoes: [],
+        },
+        igreja,
+        arrolados,
+        identificacao,
+        c.orgao?.nome ?? c.nome,
+        vinculo,
+        resolucoesDaEntrada(v.resolucoes ?? [], arrolados),
+      );
     };
     const conferirPrevia = async (identificacao: string) => {
       if (v.atualizar_fontes && (await fonteConferida(identificacao)).impressao.sha256 !== v.atualizar_fontes)
@@ -418,6 +435,7 @@ export class DocumentosService {
     };
     return { pauta_resolucoes: validacao.pautaResolucoes, descritores: descreverCampos(config, versao.conteudo, versao.motivador_id, fluxo, validacao.m.finalidade),
       comparecimento: versao.conteudo.comparecimento, pendencia_leitura: validacao.conflitoPauta ?? pendenciaLeitura, destino_pendencia: validacao.conflitoPauta ? 'resolucoes' : destinoPendencia, numero_previa: validacao.numeroPrevia, assinatura: impressao.sha256, ...campos, apresentacoes, impressao, html, planejamento_origem: versao.conteudo.planejamento_origem,
+      ordem_signatarios: fonte.ordem_signatarios,
       efetivos: versao.conteudo.efetivos, quorum_apurado: validacao.quorumApurado, campos_texto: versao.conteudo.campos, arrolados: apresentacaoArrolados(retratos) };
   }
 
@@ -1191,6 +1209,7 @@ export class DocumentosService {
       const pendencias: PendenciaTramitacao[] = [];
       let atuacao: { criar: boolean; preparar: boolean } | undefined = a.perfil === 'COMUM' ? { criar: false, preparar: false } : undefined;
       let sugestoes_arrolados: dto.VersaoInput['conteudo']['arrolados'] | undefined;
+      let ordemMinuta: string[] | undefined;
       let dataFutura = false;
       let podeExpedirConvocacao = false;
       if (!somenteAtas && !somenteConsultaDocumental && d.estado === 'EM_EDICAO' && atual?.modelo) {
@@ -1249,6 +1268,7 @@ export class DocumentosService {
           try {
             const r = await this.cadastros.reuniao(tx, a, atual.reuniao_id);
             const dados = dto.reuniaoDadosSchema.safeParse(r.dados);
+            ordemMinuta = signatariosOrdenados(atual.arrolados, conteudo.data, r.participantes).map((p) => p.pessoa_id);
             pendencias.push(...pendenciasAssinaturasReuniao(config.data.assinaturas_reuniao, r.participantes, conteudo.data));
             const comparecentes = new Set(Object.values(conteudo.data.comparecimento?.listas ?? {}).flat());
             const presencas = mesaComRetratos(r.participantes, conteudo.data).filter(p => p.presente).map(p => ({ pessoa_id: p.pessoa_id, presente: true, papeis: p.papeis }));
@@ -1296,9 +1316,14 @@ export class DocumentosService {
           ...(expedicao.estado === 'CONCLUIDA' && expedicao.arquivo_final_id && expedicao.modalidade === 'ELETRONICA'
             ? { assinaturas_eletronicas: expedicao.assinaturas } : {}),
         };
-        if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte)) return { ...versao, descritores, evidencias };
+        const ordem_signatarios = fonte ? ordemCongelada(fonte) : versao.id === atual?.id ? ordemMinuta : undefined;
+        const leitura = { ...versao, descritores, evidencias, ordem_signatarios };
+        if (!fonte || typeof fonte !== 'object' || Array.isArray(fonte)) return leitura;
         const { renderizacao: _renderizacao, ...metadados } = fonte;
-        return { ...versao, descritores, evidencias, fonte_congelada: { ...metadados, titulo_modelo: tituloPorVersao.get(versao.id) ?? undefined } };
+        return {
+          ...leitura,
+          fonte_congelada: { ...metadados, titulo_modelo: tituloPorVersao.get(versao.id) ?? undefined },
+        };
       });
       return { ...d, versoes, atuacao, sugestoes_arrolados, tramitacao: { pendencias, data_futura: dataFutura, livros: livrosDisponiveis(), assinaturas: assinaturasDisponiveis(), pode_expedir_convocacao: podeExpedirConvocacao } };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
