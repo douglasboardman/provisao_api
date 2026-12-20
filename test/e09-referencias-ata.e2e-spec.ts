@@ -1854,4 +1854,26 @@ integracao('E09 – referências documentais', () => {
     await editar('secretariaInstitucional', pedidoInstitucional).expect(r => expect([403, 404]).toContain(r.status));
 
   });
+
+  it('lista o livro da versão atual da ata apenas para quem pode consultá-lo', async () => {
+    const ata = await documento(conselho, 'ATA');
+    const consultar = async (ator: string) => {
+      const { body } = await http('get', '/secretaria/documentos/consulta', ator)
+        .query({ contexto: conselho, tipo: 'ATA', visao: 'todos', busca: '1234/2026/E09' })
+        .expect(200);
+      return body.itens.find((item: { id: string }) => item.id === ata.documento);
+    };
+    expect(await consultar('gestor')).toMatchObject({ livro: null });
+    const livro = await prisma.livro_atas.create({ data: {
+      igreja_id: igreja, contexto_id: conselho, titular: 'Conselho', serie: 'ATA_PADRAO', numero: 7,
+      modalidade: 'PARA_ENCADERNACAO', perfil: 'LOCAL_V1', capacidade_folhas: 50, faces_por_folha: 1,
+      reserva_exame: 1, fonte_normativa: 'Regimento', restrito: true,
+    } });
+    await prisma.documento_versao.update({ where: { id: ata.versao }, data: { livro_id: livro.id } });
+    expect(await consultar('gestor')).toMatchObject({
+      numero_formatado: '1234/2026/E09',
+      livro: { numero: 7, serie: 'ATA_PADRAO' },
+    });
+    expect(await consultar('auditor')).toMatchObject({ livro: null });
+  });
 });

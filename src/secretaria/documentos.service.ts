@@ -46,7 +46,14 @@ import { resolucoesSchema } from './resolucoes.dto';
 
 type LinhaDocumento = Pick<documento,
   'id' | 'estado' | 'revisao' | 'versao_atual' | 'tipo' | 'numero' | 'identificacao_livro' | 'ano' | 'sigla' | 'restrito' | 'encaminhado_em'
-> & { regra_edicao: dto.ConfiguracaoModelo['atuacao']; candidata_exclusao: boolean; aprovada_pelos_presentes: boolean; modelo_nome: string | null; numero_formatado: string | null } & (
+> & {
+  regra_edicao: dto.ConfiguracaoModelo['atuacao'];
+  candidata_exclusao: boolean;
+  aprovada_pelos_presentes: boolean;
+  modelo_nome: string | null;
+  numero_formatado: string | null;
+  livro: { numero: number; serie: string } | null;
+} & (
   | ({ versao_id: string } & Pick<documento_versao, 'numero_original' | 'assunto' | 'data_documento'>)
   | { versao_id: null; numero_original: null; assunto: null; data_documento: null }
 );
@@ -1125,6 +1132,7 @@ export class DocumentosService {
       }
       const atasRestritas = await contextosDasAtasRestritas(tx, a.igreja_id, a.sub);
       const restritos = (await this.base.concessoes(tx, a, contexto)).some(g => g.pode_consultar_restritos);
+      const podeConsultarLivros = livrosDisponiveis() && !somenteAtas && !somenteConsultaDocumental;
       const linhas = await tx.$queryRaw<LinhaDocumento[]>`
         SELECT d.id, d.estado, d.revisao, d.versao_atual, d.tipo, coalesce(d.numero, d.numero_provisorio) AS numero, d.ano, d.sigla, d.identificacao_livro, d.criado_em,
                (d.estado = 'EM_EDICAO' AND d.encaminhado_em IS NOT NULL AND COALESCE(deliberacao.aprovada, false)) AS aprovada_pelos_presentes,
@@ -1135,11 +1143,14 @@ export class DocumentosService {
                     AND mesa.contexto_id = d.contexto_id AND mesa.vigente_desde <= CURRENT_TIMESTAMP
                 ))) AS candidata_exclusao,
                ${numeroFormatado} AS numero_formatado,
+               CASE WHEN l.id IS NOT NULL THEN jsonb_build_object('numero', l.numero, 'serie', l.serie) END AS livro,
                d.restrito, d.encaminhado_em, CASE WHEN v.congelado_em IS NOT NULL THEN ${tituloModeloHistorico} ELSE m.nome END AS modelo_nome, v.id AS versao_id, v.numero_original, v.assunto, v.data_documento
         FROM documento d
         JOIN contexto_secretaria c ON c.id = d.contexto_id AND c.igreja_id = d.igreja_id
         LEFT JOIN documento_versao v ON v.documento_id = d.id AND v.numero = d.versao_atual
           AND v.igreja_id = d.igreja_id AND v.contexto_id = d.contexto_id
+        LEFT JOIN livro_atas l ON l.id = v.livro_id AND l.igreja_id = d.igreja_id AND l.contexto_id = d.contexto_id
+          AND d.tipo = 'ATA' AND ${podeConsultarLivros} AND (NOT l.restrito OR ${restritos})
         LEFT JOIN LATERAL (
           SELECT da.resultado = 'APROVADA' AND da.impressao_conferida IS NOT NULL AND da.revisao_conteudo = v.revisao_conteudo AS aprovada
           FROM deliberacao_ata da WHERE da.versao_id = v.id AND d.tipo = 'ATA'
