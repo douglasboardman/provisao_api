@@ -1,3 +1,4 @@
+import { limiteHistoricoTransicao, termosEmTransicao } from './transicao-mandatos';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { modelo_dashboard, oficio_tipo, Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -6,7 +7,7 @@ import { hashAto, transacaoSerializavel } from '../orgaos/idempotencia';
 import { PrismaService } from '../prisma/prisma.service';
 import { areasServico, codigosServico, rotulosServico } from './catalogo-servicos';
 import { Ator, camposConta, compativel, Conta, contaDaSessao, fundamento, servicos, Tx } from './politica';
-import { calendarioPerfis, concessoesVigentes, qualificarPerfil, RequisitoModelo } from './validade-modelo';
+import { calendarioPerfis, concessaoValida, concessoesVigentes, qualificarPerfil, RequisitoModelo } from './validade-modelo';
 
 const cargosElegiveis = { ativo: true, orgao: { ativo: true, tipo: { in: ['CONSELHO', 'JUNTA'] } } } satisfies Prisma.cargo_orgaoWhereInput;
 const oficioNome: Record<oficio_tipo, string> = {
@@ -195,7 +196,7 @@ export class ModelosAtuacaoService {
       const acoesRemovidas = anterior.acoes.filter(acao => !acoesMantidas.has(acao));
       if (revogadas.length || acoesRemovidas.length) await tx.atribuicao_servico.updateMany({
         where: { igreja_id, revogado_em: null, concessao_modelo: { modelo_id: id }, AND: [
-          { OR: [{ fim: null }, { fim: { gt: agora } }] },
+          { OR: [{ fim: null }, { fim: { gt: limiteHistoricoTransicao(agora) } }] },
           { OR: [{ concessao_modelo_id: { in: revogadas } }, { acao: { in: acoesRemovidas } }] },
         ] }, data: { revogado_em: agora },
       });
@@ -217,7 +218,7 @@ export class ModelosAtuacaoService {
     const registros = await tx.$queryRaw<{ id: string }[]>`
       UPDATE concessao_modelo_atuacao c SET revogado_em = ${agora}
       WHERE c.igreja_id = ${igreja} AND c.modelo_id = ${modelo} AND c.revogado_em IS NULL
-        AND (c.fim IS NULL OR c.fim > ${agora}) AND (
+        AND (c.fim IS NULL OR c.fim > ${limiteHistoricoTransicao(agora)}) AND (
           EXISTS (SELECT 1 FROM ocupacao_cargo oc WHERE oc.id = c.qualificacao_id AND oc.igreja_id = c.igreja_id
             AND oc.cargo_id = ANY(${cargos}::text[]))
           OR EXISTS (SELECT 1 FROM mandato_oficial m JOIN oficial o ON o.id = m.oficial_id
@@ -269,12 +270,15 @@ export class ModelosAtuacaoService {
         igreja_id, modelo_id, revogado_em: null, pessoa_id: { not: operador.pessoa_id! },
       }, include: { usuario: { select: { ...camposConta, nome_usuario: true, email_login: true } } },
         orderBy: [{ inicio: 'desc' }, { id: 'asc' }] });
-      const qualificacoes = await Promise.all(registros.map(async c => ({
-        id: c.id, usuario_id: c.usuario_id, nome_usuario: c.usuario.nome_usuario, email_login: c.usuario.email_login,
-        inicio: c.inicio, fim: c.fim, vigente: c.usuario.ativo && c.usuario.conta_atuacao && c.usuario.pessoa_id === c.pessoa_id &&
-          c.usuario.geracao_vinculo === c.geracao_vinculo && (!c.fim || c.fim > agora) &&
-          !!await qualificarPerfil(tx, requisitos, igreja_id, c.pessoa_id, dia, c.qualificacao_id),
-      })));
+      const limite = limiteHistoricoTransicao(agora);
+      const qualificacoes = await Promise.all(registros.map(async c => {
+        const termos = c.fim && c.fim <= limite ? [] : await termosEmTransicao(tx, igreja_id, c.pessoa_id, dia);
+        const vigente = await concessaoValida(tx, c.usuario, c, requisitos, agora, dia, termos);
+        return {
+          id: c.id, usuario_id: c.usuario_id, nome_usuario: c.usuario.nome_usuario, email_login: c.usuario.email_login,
+          inicio: c.inicio, fim: c.fim, vigente, em_transicao: vigente && termos.some(t => t.id === c.qualificacao_id),
+        };
+      }));
       return { contas: disponiveis.filter(conta => conta !== null), concessoes: qualificacoes };
     }, { isolationLevel: 'RepeatableRead' });
   }

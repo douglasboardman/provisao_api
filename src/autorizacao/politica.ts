@@ -42,26 +42,28 @@ function registroAdministrativo(conta: Conta, acao: Servico) {
   return { permite: true, motivo: 'ADMINISTRACAO' };
 }
 
-export async function decidirServico(tx: Tx, conta: Conta, acao: Servico, agora = new Date()): Promise<{ permite: boolean; motivo: string; origem?: string }> {
+type DecisaoServico = { permite: boolean; motivo: string; origem?: string; em_transicao?: boolean };
+
+export async function decidirServico(tx: Tx, conta: Conta, acao: Servico, agora = new Date()): Promise<DecisaoServico> {
   if (servicosPrivativosTesouraria.includes(acao) && !await tesoureiroDoConselho(tx, conta, agora))
     return { permite: false, motivo: 'TESOUREIRO_NECESSARIO' };
   const administrativo = registroAdministrativo(conta, acao);
   if (administrativo) return administrativo;
   if (!conta.ativo || !compativel(conta.perfil, acao)) return { permite: false, motivo: 'CONTA_INCOMPATIVEL' };
   const registros = await tx.atribuicao_servico.findMany({ where: { igreja_id: conta.igreja_id, usuario_id: conta.id, acao },
-    select: { id: true, geracao_vinculo: true, inicio: true, fim: true, revogado_em: true, concessao_modelo_id: true }, orderBy: { inicio: 'desc' } });
+    select: { id: true, acao: true, geracao_vinculo: true, inicio: true, fim: true, revogado_em: true, concessao_modelo_id: true }, orderBy: { inicio: 'desc' } });
   return decisaoAtribuicoes(conta, acao, await filtrarAtribuicoesDeModelos(tx, conta, registros, agora), agora);
 }
 
 export function decisaoAtribuicoes(conta: Conta, acao: Servico, registros: {
-  id: string; geracao_vinculo: number; inicio: Date; fim: Date | null; revogado_em: Date | null;
-}[], agora: Date): { permite: boolean; motivo: string; origem?: string } {
+  id: string; geracao_vinculo: number; inicio: Date; fim: Date | null; revogado_em: Date | null; em_transicao?: boolean;
+}[], agora: Date): DecisaoServico {
   const administrativo = registroAdministrativo(conta, acao);
   if (administrativo) return administrativo;
   if (!conta.ativo || !compativel(conta.perfil, acao)) return { permite: false, motivo: 'CONTA_INCOMPATIVEL' };
   const vigente = registros.find(r => r.geracao_vinculo === conta.geracao_vinculo && !r.revogado_em &&
-    r.inicio <= agora && (!r.fim || agora < r.fim));
-  if (vigente) return { permite: true, motivo: 'ATRIBUICAO_VIGENTE', origem: vigente.id };
+    r.inicio <= agora && (!r.fim || agora < r.fim || r.em_transicao));
+  if (vigente) return { permite: true, motivo: 'ATRIBUICAO_VIGENTE', origem: vigente.id, ...(vigente.em_transicao && { em_transicao: true }) };
   const ultima = registros.find(r => r.geracao_vinculo === conta.geracao_vinculo) ?? registros[0];
   if (!ultima) return { permite: false, motivo: 'SEM_ATRIBUICAO' };
   const motivo = ultima.geracao_vinculo !== conta.geracao_vinculo ? 'VINCULO_ALTERADO' : ultima.revogado_em ? 'ATRIBUICAO_REVOGADA'

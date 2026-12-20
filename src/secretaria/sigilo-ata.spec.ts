@@ -20,6 +20,7 @@ const pessoa = 'pessoa';
 const igreja = 'igreja';
 const txTeste = () => {
   const mocks = {
+    $queryRaw: jest.fn().mockResolvedValue([]),
     orgao_interno: { findMany: jest.fn().mockResolvedValue(orgaos) },
     oficial: { findFirst: jest.fn().mockResolvedValue({ id: 'oficio-ativo' }) },
     usuarios: { findFirst: jest.fn().mockResolvedValue({ pessoa_id: pessoa }) },
@@ -56,7 +57,7 @@ describe('acesso institucional às atas restritas', () => {
     membro('CONSELHO');
     expect(await permissoesAtas(tx, igreja, pessoa)).toEqual(new Map(orgaos.map(o => [o.contexto_secretaria.id, classificacao])));
     expect(orgao_interno.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ igreja_id: igreja }) }));
-    expect(composicaoNaTransacao).toHaveBeenCalledWith(tx, igreja, 'CONSELHO', dia, [pessoa], 'conselho');
+    expect(composicaoNaTransacao).toHaveBeenCalledWith(tx, igreja, 'CONSELHO', dia, [pessoa], 'conselho', []);
   });
 
   it('rejeita ofício arquivado mesmo havendo mandato e ordenação históricos', async () => {
@@ -80,7 +81,7 @@ describe('acesso institucional às atas restritas', () => {
     membro('JUNTA');
     if (codigo) ocupacao_cargo.findMany.mockResolvedValue([ocupacao('junta', codigo)]);
     expect(await permissoesAtas(tx, igreja, pessoa)).toEqual(new Map([['atas-junta', permissao]]));
-    expect(composicaoNaTransacao).toHaveBeenCalledWith(tx, igreja, 'JUNTA', dia, [pessoa], 'junta');
+    expect(composicaoNaTransacao).toHaveBeenCalledWith(tx, igreja, 'JUNTA', dia, [pessoa], 'junta', []);
   });
 
   it('não concede acesso a um secretário da Junta que já saiu do exercício diaconal', async () => {

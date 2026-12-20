@@ -540,6 +540,48 @@ integration('isolamento de usuários entre igrejas (fixture local)', () => {
       await prisma.solicitacao_acesso.deleteMany({ where: { id: { in: created } } });
     }
   });
+  it('dispensa o desafio apenas no login local do administrador indicado e restringe a sessão ao desenvolvimento', async () => {
+    const prisma = app.get(PrismaService);
+    const senha = 'senha-sintetica-local';
+    const conta = await prisma.usuarios.create({ data: {
+      igreja_id: 'e0000000-0000-4000-8000-000000000001', perfil: 'ADMINISTRADOR', nome_usuario: 'Admin local',
+      email_login: `local-${randomUUID()}@example.invalid`, senha_hash: await bcrypt.hash(senha, 4),
+      mfa_credencial: { create: { estado: 'ATIVO', segredo_cifrado: 'fixture' } },
+    } });
+    const ambiente = jest.replaceProperty(process, 'env', {
+      ...process.env, NODE_ENV: 'development', npm_lifecycle_event: 'start:dev', HOST: '127.0.0.1',
+      FRONTEND_URL: 'http://localhost:3001', DEV_MFA_SKIP_LOGIN_USER_ID: conta.id,
+    });
+    const login = (password = senha, igreja_id = conta.igreja_id) => request(app.getHttpServer()).post('/auth/login')
+      .set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1')
+      .send({ igreja_id, login: conta.email_login, senha: password });
+    try {
+      await login('incorreta').expect(401);
+      await login(senha, 'e0000000-0000-4000-8000-000000000002').expect(401);
+      await expect(app.get(MfaService).verifyLogin(conta.id, conta.igreja_id, conta.auth_version)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await prisma.sessoes.count({ where: { usuario_id: conta.id } })).toBe(0);
+      const resposta = await login().expect(200);
+      const cookie = resposta.headers['set-cookie'][0].split(';')[0];
+      const perfil = () => request(app.getHttpServer()).get('/auth/profile').set('Cookie', cookie);
+      expect((await perfil().expect(200)).body.sub).toBe(conta.id);
+      const sessao = await prisma.sessoes.findFirstOrThrow({ where: { usuario_id: conta.id } });
+      expect(sessao).toMatchObject({ mfa_metodo: null, mfa_autenticado_em: null });
+      expect(await prisma.mfa_credencial.findUnique({ where: { usuario_id: conta.id } })).toMatchObject({ estado: 'ATIVO', falhas: 0 });
+
+      process.env.NODE_ENV = 'production';
+      expect((await login().expect(401)).body.code).toBe('MFA_REQUIRED');
+      await perfil().expect(401);
+      process.env.NODE_ENV = 'development';
+      process.env.DEV_MFA_SKIP_LOGIN_USER_ID = randomUUID();
+      expect((await login().expect(401)).body.code).toBe('MFA_REQUIRED');
+      await perfil().expect(401);
+    } finally {
+      ambiente.restore();
+      await prisma.usuarios.delete({ where: { id: conta.id } });
+    }
+  });
   it('desativa MFA só no espelho autorizado após segundo fator recente e confirmação de senha', async () => {
     const prisma = app.get(PrismaService);
     const senha = 'senha-sintetica-espelho';
@@ -685,8 +727,10 @@ integration('isolamento de usuários entre igrejas (fixture local)', () => {
       const peerLogin = await request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ igreja_id: user.igreja_id, login: peer.email_login, senha: password }).expect(200);
       expect(peerLogin.body.mfa_enrollment_required).toBe(false);
       const peerCookie = peerLogin.headers['set-cookie'][0].split(';')[0];
-      await request(app.getHttpServer()).get('/pessoas').set('Cookie', peerCookie).expect(200);
-      await request(app.getHttpServer()).patch('/auth/mfa/policy').set('Cookie', peerCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ senha: password, codigo: nextOtp, obrigatorio: false }).expect(401);
+      // Uma conta comum pode consultar a navegação, mas não recebeu PESSOAS_CONSULTAR.
+      await request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', peerCookie).expect(200);
+      await request(app.getHttpServer()).get('/pessoas').set('Cookie', peerCookie).expect(403);
+      await request(app.getHttpServer()).patch('/auth/mfa/policy').set('Cookie', peerCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ senha: password, codigo: nextOtp, obrigatorio: false }).expect(403);
       const peerSetup = await request(app.getHttpServer()).post('/auth/mfa/setup').set('Cookie', peerCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ senha: password }).expect(201);
       const peerActivation = await request(app.getHttpServer()).post('/auth/mfa/activate').set('Cookie', peerCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ codigo: generateSync({ secret: peerSetup.body.secret }) }).expect(201);
       const peerSignIn = (mfa_code?: string) => request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ igreja_id: user.igreja_id, login: peer.email_login, senha: password, ...(mfa_code ? { mfa_code } : {}) });
@@ -697,6 +741,7 @@ integration('isolamento de usuários entre igrejas (fixture local)', () => {
       const adminLogin = await request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ igreja_id: user.igreja_id, login: peerAdmin.email_login, senha: password }).expect(200);
       expect(adminLogin.body.mfa_enrollment_required).toBe(true);
       const peerAdminCookie = adminLogin.headers['set-cookie'][0].split(';')[0];
+      await request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', peerAdminCookie).expect(403);
       await request(app.getHttpServer()).get('/pessoas').set('Cookie', peerAdminCookie).expect(403);
       await request(app.getHttpServer()).get('/auth/mfa').set('Cookie', peerAdminCookie).expect(200);
     } finally {
@@ -927,13 +972,16 @@ integration('isolamento de usuários entre igrejas (fixture local)', () => {
       const login = await request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ igreja_id: church, login: user.email_login, senha: password }).expect(200);
       expect(login.body.mfa_enrollment_required).toBe(true);
       const newCookie = login.headers['set-cookie'][0].split(';')[0];
+      await request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', newCookie).expect(403);
       await request(app.getHttpServer()).get('/pessoas').set('Cookie', newCookie).expect(403);
       const reenrollment = await request(app.getHttpServer()).post('/auth/mfa/setup').set('Cookie', newCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ senha: password }).expect(201);
       const activation = await request(app.getHttpServer()).post('/auth/mfa/activate').set('Cookie', newCookie).set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ codigo: generateSync({ secret: reenrollment.body.secret }) }).expect(201);
       expect((await prisma.usuarios.findUniqueOrThrow({ where: { id: user.id } })).mfa_reinscricao_obrigatoria).toBe(false);
       await request(app.getHttpServer()).get('/auth/profile').set('Cookie', newCookie).expect(401);
       const finalLogin = await request(app.getHttpServer()).post('/auth/login').set('Origin', 'http://localhost:3001').set('X-Provisao-Request', '1').send({ igreja_id: church, login: user.email_login, senha: password, mfa_code: activation.body.recovery_codes[0] }).expect(200);
-      await request(app.getHttpServer()).get('/pessoas').set('Cookie', finalLogin.headers['set-cookie'][0].split(';')[0]).expect(200);
+      const finalCookie = finalLogin.headers['set-cookie'][0].split(';')[0];
+      await request(app.getHttpServer()).get('/autorizacao/navegacao').set('Cookie', finalCookie).expect(200);
+      await request(app.getHttpServer()).get('/pessoas').set('Cookie', finalCookie).expect(403);
     } finally {
       if (previous === undefined) delete process.env.MFA_RECOVERY_PUBLIC_KEY; else process.env.MFA_RECOVERY_PUBLIC_KEY = previous;
       await fs.rm(directory, { recursive: true, force: true });

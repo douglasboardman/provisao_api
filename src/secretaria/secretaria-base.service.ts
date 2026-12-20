@@ -1,3 +1,4 @@
+import { termosEmTransicao, type CalendarioAcesso, type Termo } from '../autorizacao/transicao-mandatos';
 import { permissoesAtas, permissoesAtasDaConta } from './sigilo-ata';
 import type { Conta } from '../autorizacao/politica';
 import { orgaosDeAtuacao, presidenciaSociedades } from '../orgaos/acesso-sociedades';
@@ -136,24 +137,24 @@ export class SecretariaBaseService {
 
   async contextoVisivel(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1] & {
     orgao: { tipo: string; ativo: boolean; tipo_padrao: string | null; gestao_presidencial: boolean };
-  }, conta: Conta) {
+  }, conta: Conta, calendario?: CalendarioAcesso) {
     const juvenil = sociedadeJuvenil(contexto.orgao.tipo_padrao);
     if (conta.perfil !== 'COMUM' && !juvenil) return true;
-    const dia = await hojeDaIgreja(tx, contexto.igreja_id);
+    const dia = calendario?.dia ?? await hojeDaIgreja(tx, contexto.igreja_id);
     if (!juvenil && (await this.competenciasDaConta(tx, conta, dia, contexto.id)).length) return true;
     if (contexto.orgao.tipo === 'SOCIEDADE_INTERNA' || contexto.orgao.gestao_presidencial) {
       if (await presidenciaSociedades(tx, conta, dia)) return true;
-      return (await orgaosDeAtuacao(tx, conta, dia)).includes(contexto.orgao_id!);
+      return (await orgaosDeAtuacao(tx, conta, dia, calendario?.termos)).includes(contexto.orgao_id!);
     }
-    return (await this.papeisContextuais(tx, contexto, conta)).size > 0;
+    return (await this.papeisContextuais(tx, contexto, conta, dia, calendario?.termos)).size > 0;
   }
 
   async papeisContextuais(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1],
-    conta: Conta, dia?: string) {
+    conta: Conta, dia?: string, termos?: Termo[]) {
     if (!(['CONSELHO', 'JUNTA', 'ASSEMBLEIA_GERAL', 'SOCIEDADE_INTERNA', 'UNIDADE_MINISTERIAL'].includes(contexto.orgao?.tipo ?? '') || contexto.orgao?.gestao_presidencial) || !conta.conta_atuacao || !conta.pessoa_id)
       return new Set<string>();
     const referencia = dia ?? await hojeDaIgreja(tx, contexto.igreja_id);
-    const cargos = await this.atuacao.papeis(tx, contexto, conta.pessoa_id, referencia);
+    const cargos = await this.atuacao.papeis(tx, contexto, conta.pessoa_id, referencia, termos);
     const papeis = (await papeisDaConta(tx, conta, cargos, referencia)).papeis;
     if (contexto.orgao?.tipo !== 'ASSEMBLEIA_GERAL' || !papeis.size) return papeis;
     const secretaria = await tx.cargo_orgao.findMany({ where: { id: { in: [...papeis] }, igreja_id: contexto.igreja_id,
@@ -176,10 +177,10 @@ export class SecretariaBaseService {
     return conta ? this.competenciasDaConta(tx, conta, await hojeDaIgreja(tx, ator.igreja_id), contexto) : [];
   }
 
-  async podeEditarAtaLegada(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1], conta: Conta) {
+  async podeEditarAtaLegada(tx: Tx, contexto: Parameters<AtuacaoModeloService['papeis']>[1], conta: Conta, calendario?: CalendarioAcesso) {
     if (!conta.ativo || contexto.orgao?.ativo !== true) return false;
     if (conta.perfil !== 'COMUM' || !conta.conta_atuacao || !conta.pessoa_id) return false;
-    const papeis = await this.papeisContextuais(tx, contexto, conta);
+    const papeis = await this.papeisContextuais(tx, contexto, conta, calendario?.dia, calendario?.termos);
     if (!papeis.size) return false;
     return !!await tx.cargo_orgao.findFirst({ where: {
       igreja_id: conta.igreja_id, id: { in: [...papeis] }, ativo: true,
@@ -194,12 +195,16 @@ export class SecretariaBaseService {
     return false;
   }
 
-  async podeGerirCadastros(tx: Tx, conta: Conta) {
+  async podeGerirCadastros(tx: Tx, conta: Conta, calendario?: CalendarioAcesso) {
     if (!conta.ativo) return false;
     if (conta.perfil === 'ADMINISTRADOR') return true;
-    if (conta.perfil !== 'COMUM' || !conta.conta_atuacao) return false;
+    if (conta.perfil !== 'COMUM' || !conta.conta_atuacao || !conta.pessoa_id) return false;
+    if (!calendario) {
+      const dia = await hojeDaIgreja(tx, conta.igreja_id);
+      calendario = { dia, termos: await termosEmTransicao(tx, conta.igreja_id, conta.pessoa_id, dia) };
+    }
     const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: conta.igreja_id, orgao: { ativo: true } }, include: { orgao: true } });
-    for (const contexto of contextos) if (await this.podeEditarAtaLegada(tx, contexto, conta)) return true;
+    for (const contexto of contextos) if (await this.podeEditarAtaLegada(tx, contexto, conta, calendario)) return true;
     return false;
   }
 

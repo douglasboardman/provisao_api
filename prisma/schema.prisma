@@ -832,6 +832,7 @@ model requisicao_institucional {
 }
 
 model configuracao_fuso_igreja {
+  dias_transicao_mandato Int @default(60)
   igreja_id String @id
   fuso_iana String @db.VarChar(100)
   atualizado_em DateTime @updatedAt

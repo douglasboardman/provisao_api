@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { permiteLoginLocal, PREFIXO_SESSAO_LOCAL } from './login-local';
 
 /** Sessões opacas persistidas, verificadas a cada requisição. */
 @Injectable()
@@ -35,6 +36,9 @@ export class SessionService {
     if (!hash) throw new UnauthorizedException('Sessão inválida.');
     const session = await this.prisma.sessoes.findUnique({ where: { token_hash: hash }, include: { usuario: { include: { igreja: { select: { mfa_obrigatorio: true } }, mfa_credencial: { select: { estado: true } } } } } });
     if (!session || session.revogada_em || session.expira_em <= new Date() || !session.usuario.ativo || session.auth_version !== session.usuario.auth_version) {
+      throw new UnauthorizedException('Sessão inválida.');
+    }
+    if (session.id.startsWith(PREFIXO_SESSAO_LOCAL) && !permiteLoginLocal(session.usuario)) {
       throw new UnauthorizedException('Sessão inválida.');
     }
     if (acknowledge && session.mfa_metodo === 'recovery' && !session.mfa_confirmada_em) {

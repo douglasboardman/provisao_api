@@ -44,6 +44,18 @@ $ npm run start:dev
 $ npm run start:prod
 ```
 
+### Login administrativo no espelho local
+
+Para testar o login sem usar o autenticador de produção, defina `NODE_ENV=development` e
+`DEV_MFA_SKIP_LOGIN_USER_ID` com o ID da conta administrativa no `.env` local da API.
+Reinicie com `npm run start:dev`. A API e o PostgreSQL devem usar `127.0.0.1` e o frontend
+deve usar HTTP em `localhost` ou `127.0.0.1`.
+
+A dispensa vale somente para o login dessa conta com a senha correta. Bloqueios,
+reinscrição obrigatória e exigência de MFA pela igreja continuam valendo. A credencial
+do autenticador permanece cadastrada. Para voltar a exigir o código, remova
+`DEV_MFA_SKIP_LOGIN_USER_ID` e reinicie a API. As sessões abertas com a dispensa deixarão de funcionar.
+
 ## Run tests
 
 ```bash

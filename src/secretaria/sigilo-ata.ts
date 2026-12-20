@@ -1,3 +1,4 @@
+import { mandatosParaAcesso, ocupacaoParaAcesso, termosEmTransicao, type Termo } from '../autorizacao/transicao-mandatos';
 import type { Prisma } from '@prisma/client';
 import { eventoVigente } from '../eventos-membresia/estado-temporal';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
@@ -18,8 +19,8 @@ function podeClassificar(cargo: { codigo: string; funcao: string; nome: string }
     'segundo secretario', 'segunda secretaria', 'secretario de atas', 'secretaria de atas'].includes(titulo);
 }
 
-async function integraOrgaoOficial(tx: Tx, igrejaId: string, orgaoId: string, tipo: 'CONSELHO' | 'JUNTA', dia: string, pessoaId: string) {
-  const composicao = await composicaoNaTransacao(tx, igrejaId, tipo, dia, [pessoaId], orgaoId);
+async function integraOrgaoOficial(tx: Tx, igrejaId: string, orgaoId: string, tipo: 'CONSELHO' | 'JUNTA', dia: string, pessoaId: string, termos: Termo[]) {
+  const composicao = await composicaoNaTransacao(tx, igrejaId, tipo, dia, [pessoaId], orgaoId, mandatosParaAcesso(termos, orgaoId));
   const membro = composicao.membros.find(m => m.pessoa_id === pessoaId);
   if (!membro || membro.revisao_pendente || composicao.situacao_indeterminada.includes(pessoaId)) return false;
   return !!await tx.oficial.findFirst({ where: { igreja_id: igrejaId, pessoa_id: pessoaId, tipo: { in: membro.oficios }, ativo: true },
@@ -27,18 +28,19 @@ async function integraOrgaoOficial(tx: Tx, igrejaId: string, orgaoId: string, ti
 }
 
 /** Decide a leitura do teor e a classificação de atas restritas pelo exercício institucional atual. */
-export async function acessoInstitucionalAtas(tx: Tx, igrejaId: string, pessoaId: string | null | undefined) {
+export async function acessoInstitucionalAtas(tx: Tx, igrejaId: string, pessoaId: string | null | undefined, transicoes?: Termo[]) {
   const permissoes = new Map<string, PermissaoAta>();
   if (!pessoaId) return { conselheiro: false, permissoes };
 
   const dia = await hojeDaIgreja(tx, igrejaId);
   const data = dataCivilOrgao(dia);
+  const termos = transicoes ?? await termosEmTransicao(tx, igrejaId, pessoaId, dia);
   const orgaos = await tx.orgao_interno.findMany({ where: { igreja_id: igrejaId,
     OR: [{ tipo: 'CONSELHO', ativo: true }, { contexto_secretaria: { isNot: null } }] },
     select: { id: true, tipo: true, ativo: true, contexto_secretaria: { select: { id: true } } } });
 
   for (const orgao of orgaos) {
-    if (orgao.ativo && orgao.tipo === 'CONSELHO' && await integraOrgaoOficial(tx, igrejaId, orgao.id, 'CONSELHO', dia, pessoaId)) {
+    if (orgao.ativo && orgao.tipo === 'CONSELHO' && await integraOrgaoOficial(tx, igrejaId, orgao.id, 'CONSELHO', dia, pessoaId, termos)) {
       for (const { contexto_secretaria } of orgaos) {
         if (contexto_secretaria) permissoes.set(contexto_secretaria.id, { ler: true, classificar: true });
       }
@@ -48,13 +50,13 @@ export async function acessoInstitucionalAtas(tx: Tx, igrejaId: string, pessoaId
 
   const periodo = periodoOrgao(data);
   const ocupacoes = await tx.ocupacao_cargo.findMany({
-    where: { igreja_id: igrejaId, pessoa_id: pessoaId, ...periodo, AND: [{ OR: [{ termino_previsto: null }, { termino_previsto: { gte: data } }] }],
+    where: { igreja_id: igrejaId, pessoa_id: pessoaId, ...ocupacaoParaAcesso(data, termos),
       cargo: { ativo: true, orgao: { ativo: true, tipo: { in: ['JUNTA', 'SOCIEDADE_INTERNA', 'UNIDADE_MINISTERIAL'] } } } },
     select: { orgao_id: true, cargo: { select: { codigo: true, funcao: true, nome: true } } },
   });
   for (const orgao of orgaos) {
     if (orgao.tipo !== 'JUNTA' || !orgao.ativo || !orgao.contexto_secretaria) continue;
-    if (await integraOrgaoOficial(tx, igrejaId, orgao.id, 'JUNTA', dia, pessoaId)) {
+    if (await integraOrgaoOficial(tx, igrejaId, orgao.id, 'JUNTA', dia, pessoaId, termos)) {
       permissoes.set(orgao.contexto_secretaria.id, { ler: true,
         classificar: ocupacoes.some(o => o.orgao_id === orgao.id && podeClassificar(o.cargo)) });
     }

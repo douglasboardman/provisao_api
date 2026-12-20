@@ -1030,7 +1030,7 @@ integration('Atuação institucional por modelo', () => {
       if (flag === undefined) delete process.env.FEATURE_SECRETARIA_LIVROS; else process.env.FEATURE_SECRETARIA_LIVROS = flag;
     }
   }, 60000);
-  it('expede edital e ata da Junta com os titulares vigentes e recusa mandato vencido ou atuação no Conselho', async () => {
+  it('expede edital e ata da Junta, respeita a transição e recusa atuação no Conselho', async () => {
     const flag = process.env.FEATURE_SECRETARIA_ASSINATURAS;
     process.env.FEATURE_SECRETARIA_ASSINATURAS = 'true';
     const fila = jest.spyOn(app.get(OutboxService), 'enqueueSignature');
@@ -1299,6 +1299,9 @@ integration('Atuação institucional por modelo', () => {
       const ontem = new Date(Date.parse(dia) - 86400000);
       await db.mandato_oficial.update({ where: { id: escrivao.mandato }, data: { termino_previsto: ontem } });
       await documento(escrivao.usuario, ataModelo.versao_id, true).expect(404);
+      await documento(u.id, ataModelo.versao_id, true).expect(201);
+      const foraDoPrazo = new Date(Date.parse(dia) - 61 * 86400000);
+      await db.mandato_oficial.update({ where: { id: escrivao.mandato }, data: { termino_previsto: foraDoPrazo } });
       await documento(u.id, ataModelo.versao_id, true).expect(404);
     } finally {
       fila.mockRestore();

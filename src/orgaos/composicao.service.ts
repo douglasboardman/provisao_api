@@ -19,7 +19,7 @@ export class ComposicaoService {
   consultarNaTransacao = composicaoNaTransacao;
 }
 
-export async function composicaoNaTransacao(tx: Prisma.TransactionClient, igrejaId: string, tipo: 'CONSELHO' | 'JUNTA', dia: string, pessoasIds?: string[], orgaoId?: string) {
+export async function composicaoNaTransacao(tx: Prisma.TransactionClient, igrejaId: string, tipo: 'CONSELHO' | 'JUNTA', dia: string, pessoasIds?: string[], orgaoId?: string, mandatosEmTransicao: string[] = []) {
     const data = new Date(`${dia}T00:00:00.000Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dia) || !Number.isFinite(data.getTime()) || data.toISOString().slice(0, 10) !== dia) throw new BadRequestException('Data inválida.');
     const oficiais = await tx.oficial.findMany({
@@ -32,7 +32,9 @@ export async function composicaoNaTransacao(tx: Prisma.TransactionClient, igreja
         pessoa: { select: { sexo: true } },
         eventos: { where: { data_efeito: { lte: data } } },
         mandatos: {
-          where: periodoMandato(data, orgaoId),
+          where: mandatosEmTransicao.length
+            ? { OR: [periodoMandato(data, orgaoId), { id: { in: mandatosEmTransicao } }] }
+            : periodoMandato(data, orgaoId),
           include: { revisoes_pendentes: { where: { revisado_em: null }, select: { id: true }, take: 1 } },
         },
         vinculos_pastorais: { where: { exercicio_institucional: true, data_inicio: { lte: data }, OR: [{ data_fim: null }, { data_fim: { gte: data } }] } },
@@ -52,7 +54,11 @@ export async function composicaoNaTransacao(tx: Prisma.TransactionClient, igreja
       if (!o.mandatos.length) return { pessoa_id: o.pessoa_id, sexo: o.pessoa.sexo, tipo: o.tipo, situacao: 'FORA_DE_EXERCICIO', revisao_pendente };
       const rol = eventoVigente(historicos.get(o.pessoa_id) ?? [], data);
       if (o.mandatos.length > 1 || rol.situacao !== 'DEFINIDO') return { pessoa_id: o.pessoa_id, sexo: o.pessoa.sexo, tipo: o.tipo, situacao: 'INDETERMINADA', revisao_pendente };
-      const emExercicio = rol.evento.rol === 'COMUNGANTES' && avaliarExercicio(o.mandatos[0], o.eventos, data).em_exercicio;
+      const mandato = o.mandatos[0];
+      // A transição estende somente o limite temporal do acesso. Impedimentos
+      // do ofício e do rol continuam sendo apurados na data atual.
+      const periodo = mandatosEmTransicao.includes(mandato.id) ? { ...mandato, termino_efetivo: data } : mandato;
+      const emExercicio = rol.evento.rol === 'COMUNGANTES' && avaliarExercicio(periodo, o.eventos, data).em_exercicio;
       return { pessoa_id: o.pessoa_id, sexo: o.pessoa.sexo, tipo: o.tipo, situacao: emExercicio ? 'EM_EXERCICIO' : 'FORA_DE_EXERCICIO', revisao_pendente };
     });
     return { data_referencia: dia, ...comporOrgao(tipo, apurados) };

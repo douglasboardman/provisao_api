@@ -1,3 +1,5 @@
+import { avisosTransicao } from './avisos-transicao';
+import { ocupacaoParaAcesso, termosEmTransicao } from './transicao-mandatos';
 import { consultarDashboard } from './dashboard';
 import { acessoInstitucionalAtas } from '../secretaria/sigilo-ata';
 import { codigosServico, gruposServico, rotulosServico, Servico } from './catalogo-servicos';
@@ -143,15 +145,16 @@ export class ContasAutorizacaoService {
       const cargos: { contexto_id: string; contexto: string; cargo: string; origem_id: string }[] = [];
       if (u.ativo && u.conta_atuacao && u.pessoa_id) {
         const dia = await hojeDaIgreja(tx, u.igreja_id), data = new Date(dia);
+        const termos = await termosEmTransicao(tx, u.igreja_id, u.pessoa_id, dia);
         const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: u.igreja_id, orgao: { ativo: true } }, include: { orgao: true } });
         for (const c of contextos) {
-          const exercicio = await this.atuacao.papeis(tx, c, u.pessoa_id, dia);
+          const exercicio = await this.atuacao.papeis(tx, c, u.pessoa_id, dia, termos);
           const proposta = await papeisDaConta(tx, u, exercicio, dia);
           if (proposta.presidencia_id) cargos.push({ contexto_id: c.id, contexto: c.orgao.nome, cargo: 'Presidente do Conselho', origem_id: proposta.presidencia_id });
           const ids = [...proposta.papeis].filter(p => p !== 'PRESIDENCIA_CONSELHO');
           if (!ids.length) continue;
           const ocupacoes = await tx.ocupacao_cargo.findMany({ where: { igreja_id: u.igreja_id, pessoa_id: u.pessoa_id, cargo_id: { in: ids },
-            inicio: { lte: data }, OR: [{ fim: null }, { fim: { gt: data } }], AND: [{ OR: [{ termino_previsto: null }, { termino_previsto: { gte: data } }] }] },
+            ...ocupacaoParaAcesso(data, termos) },
             include: { cargo: { select: { nome: true } } } });
           for (const o of ocupacoes) cargos.push({ contexto_id: c.id, contexto: c.orgao.nome, cargo: o.cargo.nome, origem_id: o.id });
         }
@@ -172,25 +175,26 @@ export class ContasAutorizacaoService {
     const modos = new Map(configuracoes.map(c => [c.acao, c.estado]));
     const registros = await tx.atribuicao_servico.findMany({ where: { igreja_id: u.igreja_id, usuario_id: u.id,
       geracao_vinculo: u.geracao_vinculo, revogado_em: null } });
-    const vigentes = registros.filter(r => r.inicio <= agora && (!r.fim || r.fim > agora) &&
+    const dia = await hojeDaIgreja(tx, u.igreja_id);
+    const termos = u.pessoa_id ? await termosEmTransicao(tx, u.igreja_id, u.pessoa_id, dia) : [];
+    const candidatas = registros.filter(r => r.inicio <= agora &&
       servicos.safeParse(r.acao).success && compativel(u.perfil, r.acao as Servico));
-    const concessoes = await concessoesVigentes(tx, u, agora);
-    const efetivas = filtrarPorConcessoes(vigentes, concessoes);
+    const concessoes = await concessoesVigentes(tx, u, agora, {}, { dia, termos });
+    const efetivas = filtrarPorConcessoes(candidatas, concessoes);
     const ativos = new Set(codigosServico.filter(acao => modos.get(acao) !== 'PAUSADO' &&
       decisaoAtribuicoes(u, acao, efetivas.filter(r => r.acao === acao), agora).permite));
-    if (servicosPrivativosTesouraria.some(acao => ativos.has(acao)) && !await tesoureiroDoConselho(tx, u, agora))
+    if (servicosPrivativosTesouraria.some(acao => ativos.has(acao)) && !await tesoureiroDoConselho(tx, u, agora, { dia, termos }))
       for (const acao of servicosPrivativosTesouraria) ativos.delete(acao);
     const perfis = [...new Map(concessoes.map(c => [c.modelo_id, c.modelo])).values()];
     // Em mais de um perfil vigente, o primeiro especializado em ordem de nome define a página inicial.
     const modelo = perfis.find(p => p.dashboard !== 'padrao')?.dashboard ?? 'padrao';
-    return { ativos, perfis, modelo };
+    return { ativos, perfis, modelo, termos, dia };
   }
 
   dashboard(a: Ator) {
     return this.db.$transaction(async tx => {
       const conta = await contaDaSessao(tx, a);
-      const { ativos, modelo } = await this.servicosEPerfis(tx, conta);
-      const dia = await hojeDaIgreja(tx, conta.igreja_id);
+      const { ativos, modelo, dia } = await this.servicosEPerfis(tx, conta);
       return consultarDashboard(tx, conta, a, modelo, ativos, dia, this.secretaria);
     }, { isolationLevel: 'RepeatableRead', timeout: 15000 });
   }
@@ -198,7 +202,7 @@ export class ContasAutorizacaoService {
   navegacao(a: Ator) {
     return this.db.$transaction(async tx => {
       const u = await contaDaSessao(tx, a);
-      const { ativos, perfis, modelo } = await this.servicosEPerfis(tx, u);
+      const { ativos, perfis, modelo, termos, dia } = await this.servicosEPerfis(tx, u);
       const permissoes: Record<string, string[]> = {};
       for (const [modulo, acoes] of Object.entries(gruposServico))
         permissoes[modulo] = Object.entries(acoes).filter(([, acao]) => ativos.has(acao)).map(([operacao]) => operacao);
@@ -206,7 +210,7 @@ export class ContasAutorizacaoService {
         ...(ativos.has('VINCULOS_DOCUMENTAIS_CONSULTAR') ? ['view'] : []),
         ...(ativos.has('VINCULOS_DOCUMENTAIS_REGISTRAR') ? ['edit'] : []),
       ];
-      const dia = await hojeDaIgreja(tx, u.igreja_id);
+      const atasVisiveis: string[] = [];
       const presidente = await presidenciaSociedades(tx, u, dia);
       permissoes['perfis-atuacao'] = u.pessoa_id && (u.perfil === 'ADMINISTRADOR' || presidente) ? ['view'] : [];
       const competenciaUnidades = u.perfil === 'COMUM' && u.pessoa_id && await tx.competencia_unidades.findFirst({ where: {
@@ -216,7 +220,7 @@ export class ContasAutorizacaoService {
       permissoes['unidades'] = competenciaUnidades ? ['view', 'create', 'edit'] : [];
       if (recursoDaIgreja('orgaos', u.igreja_id) && recursoDaIgreja('governanca', u.igreja_id)) {
         const temOrgao = permissoes.orgaos.length || competenciaUnidades || ativos.has('CARGOS_REGISTRAR') || ativos.has('MANDATOS_REGISTRAR') ||
-          !!presidente || (await orgaosOficiaisDaConta(tx, u, dia, this.atuacao)).length > 0 || (await orgaosDeAtuacao(tx, u, dia)).length > 0;
+          !!presidente || (await orgaosOficiaisDaConta(tx, u, dia, this.atuacao, termos)).length > 0 || (await orgaosDeAtuacao(tx, u, dia, termos)).length > 0;
         if (temOrgao && !permissoes.orgaos.includes('view')) permissoes.orgaos.push('view');
       } else { permissoes.orgaos = []; permissoes.unidades = []; }
       if (!recursoDaIgreja('governanca', u.igreja_id)) permissoes.oficiais = [];
@@ -226,10 +230,11 @@ export class ContasAutorizacaoService {
       permissoes['locais-reuniao'] = [];
       if (recursoDaIgreja('secretaria', u.igreja_id)) {
         const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: u.igreja_id }, include: { orgao: true } });
-        const acessoAtas = await acessoInstitucionalAtas(tx, u.igreja_id, u.pessoa_id);
+        const acessoAtas = await acessoInstitucionalAtas(tx, u.igreja_id, u.pessoa_id, termos);
+        for (const [id, acesso] of acessoAtas.permissoes) if (acesso.ler) atasVisiveis.push(id);
         permissoes['consulta-deliberacoes'] = acessoAtas.conselheiro && recursoDaIgreja('deliberacoes', u.igreja_id) ? ['view'] : [];
-        if (acessoAtas.conselheiro || acessoAtas.permissoes.size || (await Promise.all(contextos.map(c => this.secretaria.contextoVisivel(tx, c, u)))).some(Boolean)) permissoes.secretaria = ['view'];
-        const gereCadastros = await this.secretaria.podeGerirCadastros(tx, u);
+        if (acessoAtas.conselheiro || acessoAtas.permissoes.size || (await Promise.all(contextos.map(c => this.secretaria.contextoVisivel(tx, c, u, { dia, termos })))).some(Boolean)) permissoes.secretaria = ['view'];
+        const gereCadastros = await this.secretaria.podeGerirCadastros(tx, u, { dia, termos });
         if (gereCadastros) permissoes['campos-secretaria'] = ['view', 'create', 'edit'];
         if (gereCadastros || presidente) permissoes['locais-reuniao'] = ['view', 'create', 'edit', 'delete'];
       } else { permissoes['autorizacoes-financeiras'] = []; }
@@ -239,6 +244,7 @@ export class ContasAutorizacaoService {
         select: { exibir_data_referencia: true },
       });
       return { permissoes, dashboard: modelo, perfis_atuacao: perfis.map(p => p.nome),
+        transicoes: await avisosTransicao(tx, u, dia, termos, this.atuacao, atasVisiveis),
         exibir_data_referencia: igreja.exibir_data_referencia };
     }, { isolationLevel: 'RepeatableRead' });
   }

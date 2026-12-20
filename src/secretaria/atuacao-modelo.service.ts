@@ -1,3 +1,4 @@
+import { mandatosParaAcesso, ocupacaoParaAcesso, termosEmTransicao, type Termo } from '../autorizacao/transicao-mandatos';
 import { comporMesaAta, listaCompletaAta } from './mesa-da-ata';
 import { cabeNaFaixa, configuracaoOrgao, regrasSociedade } from '../orgaos/sociedades-regras';
 import { periodoOrgao } from '../orgaos/acesso-sociedades';
@@ -62,12 +63,15 @@ export class AtuacaoModeloService {
     return this.composicao.consultarNaTransacao(tx, c.igreja_id, c.orgao?.tipo === 'JUNTA' ? 'JUNTA' : 'CONSELHO', dia, undefined, c.orgao_id ?? undefined);
   }
 
-  async papeis(tx: Tx, c: Contexto, pessoa: string | null, dia?: string) {
+  async papeis(tx: Tx, c: Contexto, pessoa: string | null, dia?: string, transicoes?: Termo[]) {
     if (!pessoa) return new Set<string>();
-    return (await this.papeisPorPessoa(tx, c, [pessoa], dia)).get(pessoa)!;
+    const referencia = dia ?? await hojeDaIgreja(tx, c.igreja_id);
+    const termos = transicoes ?? await termosEmTransicao(tx, c.igreja_id, pessoa, referencia);
+    return (await this.papeisPorPessoa(tx, c, [pessoa], referencia, termos)).get(pessoa)!;
   }
 
-  async papeisPorPessoa(tx: Tx, c: Contexto, pessoas: string[], dia?: string) {
+  // Assinaturas, arrolamentos e composição na data do ato usam a vigência estrita.
+  async papeisPorPessoa(tx: Tx, c: Contexto, pessoas: string[], dia?: string, termos: Termo[] = []) {
     const porPessoa = new Map(pessoas.map(id => [id, new Set<string>()]));
     if (!porPessoa.size || c.orgao?.ativo === false) return porPessoa;
     const referencia = dia ?? await hojeDaIgreja(tx, c.igreja_id);
@@ -76,9 +80,8 @@ export class AtuacaoModeloService {
     const conselho = assembleia || c.orgao?.tipo === 'CONSELHO';
     const vigencia = { inicio: { lte: data }, OR: [{ fim: null }, { fim: { gt: data } }] };
     const ocupacoes = await tx.ocupacao_cargo.findMany({ where: {
-      igreja_id: c.igreja_id, pessoa_id: { in: [...porPessoa.keys()] }, ...vigencia,
+      igreja_id: c.igreja_id, pessoa_id: { in: [...porPessoa.keys()] }, ...ocupacaoParaAcesso(data, termos),
       cargo: { ativo: true, ...(assembleia ? { orgao: { tipo: 'CONSELHO', ativo: true } } : { orgao_id: c.orgao_id! }) },
-      AND: [{ OR: [{ termino_previsto: null }, { termino_previsto: { gte: data } }] }],
     }, select: { pessoa_id: true, cargo_id: true, cargo: { select: { funcao: true, codigo: true } } } });
     const presidencias = conselho ? await tx.presidencia_conselho.findMany({ where: { igreja_id: c.igreja_id, ...vigencia }, select: { oficial: { select: { pessoa_id: true } } }, take: 2 }) : [];
     const presidente = presidencias.length === 1 ? presidencias[0].oficial.pessoa_id : null;
@@ -88,7 +91,9 @@ export class AtuacaoModeloService {
 
     const cargos = agruparPorPessoa(ocupacoes);
     if (conselho || c.orgao?.tipo === 'JUNTA') {
-      const composicao = await this.composicao.consultarNaTransacao(tx, c.igreja_id, conselho ? 'CONSELHO' : 'JUNTA', referencia, [...candidatos], assembleia ? undefined : c.orgao_id ?? undefined);
+      const composicao = await this.composicao.consultarNaTransacao(tx, c.igreja_id, conselho ? 'CONSELHO' : 'JUNTA', referencia,
+        [...candidatos], assembleia ? undefined : c.orgao_id ?? undefined,
+        mandatosParaAcesso(termos, assembleia ? undefined : c.orgao_id ?? undefined));
       const membros = new Map(composicao.membros.map(m => [m.pessoa_id, m]));
       const indeterminados = new Set(composicao.situacao_indeterminada);
       for (const id of candidatos) {

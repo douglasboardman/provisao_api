@@ -1,3 +1,4 @@
+import { ocupacaoParaAcesso, termosEmTransicao, type Termo } from '../autorizacao/transicao-mandatos';
 import { Conta, papeisDaConta, Tx } from '../autorizacao/politica';
 import { avaliarExercicio } from '../oficiais/exercicio';
 import type { AtuacaoModeloService } from '../secretaria/atuacao-modelo.service';
@@ -23,11 +24,11 @@ export async function presidenciaSociedades(tx: Tx, conta: Conta, dia: string) {
 }
 
 /** A lista nominal juvenil fica com o pastor responsável e com quem atua no próprio órgão. */
-export async function orgaosDeAtuacao(tx: Tx, conta: Conta, dia: string) {
+export async function orgaosDeAtuacao(tx: Tx, conta: Conta, dia: string, termos?: Termo[]) {
   if (!conta.conta_atuacao || !conta.pessoa_id || ['ADMINISTRADOR', 'AUDITOR'].includes(conta.perfil)) return [];
   const data = dataCivilOrgao(dia);
   const cargos = await tx.ocupacao_cargo.findMany({ where: { igreja_id: conta.igreja_id, pessoa_id: conta.pessoa_id,
-    ...periodoOrgao(data), AND: [{ OR: [{ termino_previsto: null }, { termino_previsto: { gte: data } }] }],
+    ...ocupacaoParaAcesso(data, termos ?? await termosEmTransicao(tx, conta.igreja_id, conta.pessoa_id, dia)),
     cargo: { ativo: true, orgao: { OR: [{ tipo: 'SOCIEDADE_INTERNA' }, { gestao_presidencial: true }] } } },
     distinct: ['orgao_id'], select: { orgao_id: true } });
   return cargos.map(c => c.orgao_id);
@@ -42,12 +43,13 @@ export async function orgaosJuvenisRestritos(tx: Tx, conta: Conta, dia: string) 
 
 /** Ocupação em ficha oficial usa o mesmo exercício da Secretaria. */
 export async function orgaosOficiaisDaConta(tx: Tx, conta: Conta, dia: string,
-  atuacao: import('../secretaria/atuacao-modelo.service').AtuacaoModeloService) {
+  atuacao: AtuacaoModeloService, termos?: Termo[]) {
   if (!conta.conta_atuacao || !conta.pessoa_id || ['ADMINISTRADOR', 'AUDITOR'].includes(conta.perfil)) return [];
   const contextos = await tx.contexto_secretaria.findMany({ where: { igreja_id: conta.igreja_id,
     orgao: { ativo: true, tipo: { in: ['CONSELHO', 'JUNTA'] } } }, include: { orgao: true } });
+  const transicoes = termos ?? await termosEmTransicao(tx, conta.igreja_id, conta.pessoa_id, dia);
   const acessos = await Promise.all(contextos.map(async contexto => ({
-    id: contexto.orgao_id, acessivel: (await papeisDaConta(tx, conta, await atuacao.papeis(tx, contexto, conta.pessoa_id, dia), dia)).papeis.size > 0,
+    id: contexto.orgao_id, acessivel: (await papeisDaConta(tx, conta, await atuacao.papeis(tx, contexto, conta.pessoa_id, dia, transicoes), dia)).papeis.size > 0,
   })));
   return acessos.filter(v => v.acessivel).map(v => v.id);
 }

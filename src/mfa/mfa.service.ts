@@ -1,11 +1,12 @@
 import { BadRequestException, ForbiddenException, Injectable, InternalServerErrorException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { usuarios_perfil } from '@prisma/client';
-import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, timingSafeEqual } from 'crypto';
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { SessionService } from 'src/auth/session.service';
+import { permiteLoginLocal, PREFIXO_SESSAO_LOCAL } from 'src/auth/login-local';
 
 @Injectable()
 export class MfaService {
@@ -237,16 +238,34 @@ export class MfaService {
   async verifyLogin(userId: string, churchId: string, version: number, code?: string, sessionHash?: string) {
     const outcome = await this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM usuarios WHERE id = ${userId} FOR UPDATE`;
-      const user = await tx.usuarios.findFirst({ where: { id: userId, igreja_id: churchId, ativo: true, auth_version: version } });
+      const user = await tx.usuarios.findFirst({
+        where: { id: userId, igreja_id: churchId, ativo: true, auth_version: version },
+        select: { id: true, perfil: true, mfa_reinscricao_obrigatoria: true, igreja: { select: { mfa_obrigatorio: true } } },
+      });
       if (!user) return 'invalid';
       const mfa = await tx.mfa_credencial.findUnique({ where: { usuario_id: userId } });
-      const createSession = async (method: 'none' | 'totp' | 'recovery') => {
+      const createSession = async (method: 'none' | 'totp' | 'recovery', id?: string) => {
         if (!sessionHash) return null;
-        return tx.sessoes.create({ data: { usuario_id: userId, token_hash: sessionHash, auth_version: version, mfa_metodo: method === 'none' ? null : method, mfa_autenticado_em: method === 'none' ? null : new Date(), expira_em: new Date(Date.now() + SessionService.lifetimeMs) }, select: { id: true } });
+        return tx.sessoes.create({
+          data: {
+            id, usuario_id: userId, token_hash: sessionHash, auth_version: version,
+            mfa_metodo: method === 'none' ? null : method,
+            mfa_autenticado_em: method === 'none' ? null : new Date(),
+            expira_em: new Date(Date.now() + SessionService.lifetimeMs),
+          },
+          select: { id: true },
+        });
       };
       if (!mfa || mfa.estado !== 'ATIVO') { await createSession('none'); return 'none'; }
-      if (!code) return 'required';
-      if (mfa.bloqueado_ate && mfa.bloqueado_ate > new Date()) return 'invalid';
+      // Apenas o login cria sessão. Operações que exigem nova prova de MFA seguem o fluxo normal.
+      const bloqueado = mfa.bloqueado_ate && mfa.bloqueado_ate > new Date();
+      if (!code) {
+        if (!sessionHash || code !== undefined || !permiteLoginLocal(user)) return 'required';
+        if (bloqueado) return 'invalid';
+        await createSession('none', PREFIXO_SESSAO_LOCAL + randomUUID());
+        return 'none';
+      }
+      if (bloqueado) return 'invalid';
       let valid = false;
       let usedRecovery = false;
       let recoveryId: string | undefined;
